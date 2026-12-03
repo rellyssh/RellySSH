@@ -23,8 +23,9 @@ describe('SSH host trust', () => {
       const hash = createHmac('sha1', salt).update('[example.test]:2222').digest('base64');
       await writeFile(file, `|1|${salt.toString('base64')}|${hash} ${entry}\n@cert-authority example.test ${entry}\n`);
       await expect(checkOpenSSHHostKey('EXAMPLE.TEST', 2222, key, [file])).resolves.toBe('trusted');
-      await expect(checkOpenSSHHostKey('example.test', 22, key, [file])).resolves.toBe('unknown');
+      await expect(checkOpenSSHHostKey('example.test', 22, key, [file])).resolves.toBe('changed');
       await expect(checkOpenSSHHostKey('example.test', 2200, key, [file])).resolves.toBe('unknown');
+      await expect(checkOpenSSHHostKey('example.test', 22, key, [directory])).resolves.toBe('unavailable');
 
       const systemFile = path.join(directory, 'ssh_known_hosts');
       await writeFile(systemFile, `@revoked [example.test]:2222 ${entry}\n`);
@@ -95,16 +96,27 @@ describe('SSH host trust', () => {
       await expect(trust.get(config.host, port)).resolves.toBeUndefined();
       ssh.disconnect('test');
       authenticate.mockClear();
+      knownHost = 'changed';
+      await expect(ssh.connect('test', config)).resolves.toMatchObject({
+        success: false, hostKey: { changed: true, canTrustOnFirstUse: false }
+      });
+      await expect(ssh.verifyHostKey('test', { firstUse: true })).resolves.toMatchObject({ success: false });
       knownHost = 'unknown';
       const first = await ssh.connect('test', config);
       expect(first.success).toBe(false);
       expect(first.hostKey?.presented).toMatch(/^SHA256:/);
       expect(first.hostKey?.keyType).toBe('ssh-rsa');
+      expect(first.hostKey?.canTrustOnFirstUse).toBe(true);
       expect(authenticate).not.toHaveBeenCalled();
       const presented = first.hostKey!.presented;
       const wrong = sshHostFingerprint(Buffer.from('another key'));
-      await expect(ssh.verifyHostKey('test', wrong)).resolves.toMatchObject({ success: false });
-      await expect(ssh.verifyHostKey('test', presented)).resolves.toEqual({ success: true });
+      await expect(ssh.verifyHostKey('test', { fingerprint: wrong })).resolves.toMatchObject({ success: false });
+      knownHost = 'changed';
+      await expect(ssh.verifyHostKey('test', { firstUse: true })).resolves.toMatchObject({ success: false });
+      expect(authenticate).not.toHaveBeenCalled();
+      knownHost = 'unknown';
+      await expect(ssh.verifyHostKey('test', { firstUse: true })).resolves.toEqual({ success: true });
+      await expect(trust.get(config.host, port)).resolves.toBe(presented);
       await expect(ssh.connect('test', config)).resolves.toMatchObject({ success: true, keyExchange: expect.any(String) });
       expect(authenticate).toHaveBeenCalled();
       ssh.disconnect('test');
@@ -113,11 +125,13 @@ describe('SSH host trust', () => {
       await trust.save(config.host, port, presented, wrong);
       knownHost = 'trusted';
       await expect(ssh.connect('test', config)).resolves.toMatchObject({
-        success: false, hostKey: { previous: wrong, presented }
+        success: false, hostKey: { previous: wrong, presented, changed: true, canTrustOnFirstUse: false }
       });
+      await expect(ssh.verifyHostKey('test', { firstUse: true })).resolves.toMatchObject({ success: false });
       expect(authenticate).not.toHaveBeenCalled();
 
-      await trust.save(config.host, port, wrong, presented);
+      await expect(ssh.verifyHostKey('test', { fingerprint: presented })).resolves.toEqual({ success: true });
+      await expect(trust.get(config.host, port)).resolves.toBe(presented);
       knownHost = 'revoked';
       const revoked = await ssh.connect('test', config);
       expect(revoked).toMatchObject({ success: false, error: expect.stringContaining('revocada') });

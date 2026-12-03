@@ -25,6 +25,8 @@ export interface SSHHostKeyCheck {
   presented: string;
   previous?: string;
   keyType?: string;
+  changed: boolean;
+  canTrustOnFirstUse: boolean;
 }
 
 export interface SSHConnectResult {

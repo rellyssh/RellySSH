@@ -9,9 +9,16 @@ interface ActiveSession {
   stream?: ClientChannel;
 }
 
+interface PendingHostKey {
+  host: string;
+  port: number;
+  publicKey: Buffer;
+  details: SSHHostKeyCheck;
+}
+
 export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkKnownHosts = checkOpenSSHHostKey) {
   const sessions = new Map<string, ActiveSession>();
-  const pending = new Map<string, SSHHostKeyCheck & { host: string; port: number }>();
+  const pending = new Map<string, PendingHostKey>();
 
   return {
     async connect(
@@ -74,7 +81,7 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
           });
 
           conn.on('error', (err) => {
-            const hostKey = isCurrent() ? pending.get(sessionId) : undefined;
+            const hostKey = isCurrent() ? pending.get(sessionId)?.details : undefined;
             const error = verificationError || err.message;
             if (isCurrent() && session.stream && !win.isDestroyed()) {
               win.webContents.send(`ssh:error:${sessionId}`, error);
@@ -102,10 +109,14 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
                   return verify(false);
                 }
                 if (previous ? previous === presented : knownHost === 'trusted') return verify(true);
-                verificationError = previous ? 'Cambió la huella del servidor SSH.' : 'El servidor SSH todavía no está verificado.';
+                const changed = !!previous || knownHost === 'changed';
+                verificationError = changed ? 'Cambió la huella del servidor SSH.' : 'El servidor SSH todavía no está verificado.';
                 // A rekey of a live connection must fail closed as well.
                 if (!session.stream) {
-                  pending.set(sessionId, { host: server.host, port, presented, previous, keyType: sshHostKeyType(key) });
+                  pending.set(sessionId, {
+                    host: server.host, port, publicKey: Buffer.from(key),
+                    details: { presented, previous, keyType: sshHostKeyType(key), changed, canTrustOnFirstUse: !previous && knownHost === 'unknown' }
+                  });
                 }
                 verify(false);
               }, (error: unknown) => {
@@ -132,14 +143,28 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
       });
     },
 
-    async verifyHostKey(sessionId: string, fingerprint: string) {
+    async verifyHostKey(sessionId: string, decision: { fingerprint: string } | { firstUse: true }) {
       const request = pending.get(sessionId);
-      if (!request || typeof fingerprint !== 'string' || fingerprint.trim() !== request.presented) {
+      if (!request) return { success: false, error: 'Reabrí la conexión para volver a comprobar la huella SSH.' };
+      const { previous, presented, canTrustOnFirstUse } = request.details;
+      const firstUse = 'firstUse' in decision;
+      if (firstUse) {
+        if (!canTrustOnFirstUse) {
+          return { success: false, error: 'Esta clave necesita una verificación independiente.' };
+        }
+      } else if (typeof decision.fingerprint !== 'string' || decision.fingerprint.trim() !== presented) {
         return { success: false, error: 'La huella ingresada no coincide con la del servidor.' };
       }
 
       try {
-        await trust.save(request.host, request.port, request.previous, request.presented);
+        const knownHost = await checkKnownHosts(request.host, request.port, request.publicKey);
+        if (knownHost === 'revoked' || (firstUse && knownHost !== 'unknown' && knownHost !== 'trusted')) {
+          return { success: false, error: 'Cambió la información de confianza. Reabrí la conexión SSH.' };
+        }
+        if (pending.get(sessionId) !== request) {
+          return { success: false, error: 'La conexión SSH cambió durante la verificación.' };
+        }
+        await trust.save(request.host, request.port, previous, presented);
         if (pending.get(sessionId) === request) pending.delete(sessionId);
         return { success: true };
       } catch (error) {

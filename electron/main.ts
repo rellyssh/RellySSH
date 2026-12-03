@@ -61,7 +61,8 @@ function createWindow() {
     return ssh.connect(sessionId, server, key, cols, rows);
   });
 
-  ipcMain.handle('ssh:verifyHostKey', (_, { sessionId, fingerprint }) => ssh.verifyHostKey(sessionId, fingerprint));
+  ipcMain.handle('ssh:verifyHostKey', (_, { sessionId, fingerprint }) => ssh.verifyHostKey(sessionId, { fingerprint }));
+  ipcMain.handle('ssh:trustHostOnFirstUse', (_, sessionId) => ssh.verifyHostKey(sessionId, { firstUse: true }));
 
   ipcMain.on('ssh:data', (_, { sessionId, data }) => {
     ssh.sendData(sessionId, data);

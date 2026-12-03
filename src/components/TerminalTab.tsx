@@ -57,13 +57,14 @@ export const TerminalTab: React.FC<Props> = ({
   const hostKeyFile = hostKey?.keyType && Object.hasOwn(opensshKeyFiles, hostKey.keyType)
     ? opensshKeyFiles[hostKey.keyType] : undefined;
 
-  const handleVerifyHost = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const fingerprint = String(new FormData(event.currentTarget).get('fingerprint') || '');
+  const confirmHost = async (fingerprint?: string) => {
+    if (verifying) return;
     setVerifying(true);
     setVerificationError('');
     try {
-      const result = await window.electronAPI.verifySSHHostKey?.(sessionId, fingerprint);
+      const result = fingerprint === undefined
+        ? await window.electronAPI.trustSSHHostOnFirstUse?.(sessionId)
+        : await window.electronAPI.verifySSHHostKey?.(sessionId, fingerprint);
       if (result?.success) setRetry((attempt) => attempt + 1);
       else setVerificationError(result?.error || 'No se pudo verificar la huella.');
     } catch {
@@ -455,25 +456,43 @@ export const TerminalTab: React.FC<Props> = ({
       </Flex>
 
       {hostKey && (
-        <Box px="3" py="2" style={{ background: 'var(--amber-3)', overflowWrap: 'anywhere' }}>
-          <form onSubmit={handleVerifyHost} onClick={(event) => event.stopPropagation()}>
-            <Flex direction="column" gap="2">
-              <Text size="2" weight="bold">{hostKey.previous ? 'Cambió la huella del servidor SSH' : 'Verificá la identidad del servidor SSH'}</Text>
-              {hostKey.previous && <Text size="1">Guardada <code>{hostKey.previous}</code></Text>}
-              <Text size="1">Recibida {hostKey.keyType && <code>{hostKey.keyType}</code>} <code>{hostKey.presented}</code></Text>
-              {hostKeyFile && (
-                <Text size="1">En la consola web del proveedor o en la consola de tu servidor Linux, ejecutá <code>ssh-keygen -lf /etc/ssh/{hostKeyFile}</code>.</Text>
-              )}
-              <label>
-                <Text size="1">Si coincide con la recibida, pegá la huella que te dio la consola o tu administrador.</Text>
-                <TextField.Root name="fingerprint" placeholder="SHA256:…" autoComplete="off" spellCheck={false} required size="1" />
-              </label>
-              {verificationError && <Text size="1" color="red" role="alert">{verificationError}</Text>}
-              <Button type="submit" size="1" variant="soft" disabled={verifying}>
-                {verifying ? 'Verificando…' : 'Verificar y reconectar'}
-              </Button>
-            </Flex>
-          </form>
+        <Box px="3" py="2" style={{ background: 'var(--amber-3)', overflowWrap: 'anywhere' }} onClick={(event) => event.stopPropagation()}>
+          <Flex direction="column" gap="2">
+            <Text size="2" weight="bold">
+              {hostKey.changed ? 'Cambió la huella del servidor SSH' : hostKey.canTrustOnFirstUse ? 'Primera conexión a este servidor' : 'Verificá la identidad del servidor SSH'}
+            </Text>
+            {hostKey.previous && <Text size="1">Guardada <code>{hostKey.previous}</code></Text>}
+            <Text size="1">Huella recibida {hostKey.keyType && <code>{hostKey.keyType}</code>} <code>{hostKey.presented}</code></Text>
+            {hostKey.canTrustOnFirstUse && (
+              <Flex direction="column" gap="2" align="start">
+                <Text size="1">Si reconocés el servidor, podés guardar esta huella. La conexión se bloqueará si cambia más adelante.</Text>
+                <Button type="button" size="1" color="amber" onClick={() => confirmHost()} disabled={verifying}>
+                  Confiar y conectar
+                </Button>
+              </Flex>
+            )}
+            <details open={hostKey.canTrustOnFirstUse ? undefined : true}>
+              <summary>Verificar una huella por separado</summary>
+              <form onSubmit={(event) => {
+                event.preventDefault();
+                confirmHost(String(new FormData(event.currentTarget).get('fingerprint') || ''));
+              }}>
+                <Flex direction="column" gap="2" mt="2">
+                  {hostKeyFile && (
+                    <Text size="1">En la consola web del proveedor o en la consola de tu servidor Linux, ejecutá <code>ssh-keygen -lf /etc/ssh/{hostKeyFile}</code>.</Text>
+                  )}
+                  <label>
+                    <Text size="1">Ingresá la huella que te dio la consola o tu administrador.</Text>
+                    <TextField.Root name="fingerprint" placeholder="SHA256:…" autoComplete="off" spellCheck={false} required size="1" />
+                  </label>
+                  <Button type="submit" size="1" variant="soft" disabled={verifying}>
+                    Verificar y conectar
+                  </Button>
+                </Flex>
+              </form>
+            </details>
+            {verificationError && <Text size="1" color="red" role="alert">{verificationError}</Text>}
+          </Flex>
         </Box>
       )}
 

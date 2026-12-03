@@ -25,6 +25,7 @@ export interface IElectronAPI {
 
   connectSSH: (sessionId: string, server: SSHServer, key?: SSHKey, cols?: number, rows?: number) => Promise<SSHConnectResult>;
   verifySSHHostKey?: (sessionId: string, fingerprint: string) => Promise<{ success: boolean; error?: string }>;
+  trustSSHHostOnFirstUse?: (sessionId: string) => Promise<{ success: boolean; error?: string }>;
   sendSSHData: (sessionId: string, data: string) => void;
   resizeSSH: (sessionId: string, cols: number, rows: number) => void;
   disconnectSSH: (sessionId: string) => void;

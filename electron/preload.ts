@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('ssh:connect', { sessionId, server, key, cols, rows }),
   verifySSHHostKey: (sessionId: string, fingerprint: string) =>
     ipcRenderer.invoke('ssh:verifyHostKey', { sessionId, fingerprint }),
+  trustSSHHostOnFirstUse: (sessionId: string) => ipcRenderer.invoke('ssh:trustHostOnFirstUse', sessionId),
   sendSSHData: (sessionId: string, data: string) =>
     ipcRenderer.send('ssh:data', { sessionId, data }),
   resizeSSH: (sessionId: string, cols: number, rows: number) =>

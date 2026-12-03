@@ -31,7 +31,7 @@
 
 On desktop, RellySSH compares the server's host key against a fingerprint saved locally for that hostname and port. If RellySSH has no saved fingerprint and OpenSSH is available, it also accepts an exact key match in the standard local `known_hosts` files. A changed fingerprint saved in RellySSH still requires manual verification. A key marked as revoked in those OpenSSH files is rejected.
 
-If neither program knows the server, obtain the SHA-256 fingerprint from your server administrator or a trusted console, such as your hosting provider's web console. RellySSH shows the key type and the OpenSSH command for the corresponding default Linux key file. Compare the fingerprint and enter the value you got from the trusted source.
+On a first connection, you can save the presented key and connect with **Confiar y conectar**. RellySSH will block later connections if the key changes. If you have an independent fingerprint, use **Verificar una huella por separado** to compare it before connecting. For a changed key, obtain the fingerprint from your server administrator or a trusted console. RellySSH shows the key type and the command for the corresponding default Linux key file.
 
 For sensitive sessions, use a recent OpenSSH client from the local terminal. After verifying the host key in OpenSSH's `known_hosts`, require a hybrid exchange with the following command. Both ends need to support the algorithm.
 
