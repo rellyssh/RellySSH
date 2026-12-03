@@ -38,7 +38,7 @@ export interface UpdateCheckResult {
 }
 
 export const DEFAULT_UPDATE_REPO = 'rellyssh/RellySSH';
-export const CURRENT_APP_VERSION = '1.3.1';
+export const CURRENT_APP_VERSION = '1.3.2';
 
 /**
  * Strips 'v' or 'V' and trims whitespace from a version string.
@@ -85,8 +85,8 @@ export function compareSemver(v1: string, v2: string): number {
  * Parses SHA256SUMS.txt format:
  * "<64-hex-chars>  <filename>" or "<64-hex-chars> *<filename>"
  */
-export function parseSha256Sums(content: string): Record<string, string> {
-  const map: Record<string, string> = {};
+export function parseSha256Sums(content: string, conflicts = new Set<string>()): Record<string, string> {
+  const map: Record<string, string> = Object.create(null);
   if (!content) return map;
 
   const lines = content.split(/\r?\n/);
@@ -98,6 +98,7 @@ export function parseSha256Sums(content: string): Record<string, string> {
     if (match) {
       const hash = match[1].toLowerCase();
       const filename = match[2].trim();
+      if (map[filename] && map[filename] !== hash) conflicts.add(filename);
       map[filename] = hash;
     }
   }
@@ -186,7 +187,8 @@ export async function checkForUpdates(
     const isNewer = compareSemver(releaseVersion, currentVersion) > 0;
 
     const rawAssets = Array.isArray(release.assets) ? release.assets : [];
-    const checksums: Record<string, string> = {};
+    const checksums: Record<string, string> = Object.create(null);
+    const conflictingChecksums = new Set<string>();
 
     // Map initial assets
     const assets: ReleaseAsset[] = rawAssets.map((a: any) => ({
@@ -199,29 +201,33 @@ export async function checkForUpdates(
     }));
 
     // Find and fetch SHA256SUMS files
-    const checksumAssets = assets.filter(
-      (a) => a.name.toLowerCase().includes('sha256sum') || a.name.endsWith('.txt')
-    );
+    const checksumAssets = assets.filter((a) => /^SHA256SUMS(?:-[a-z0-9_-]+)?\.txt$/i.test(a.name));
 
     for (const ca of checksumAssets) {
       try {
         const cRes = await customFetch(ca.downloadUrl);
         if (cRes.ok) {
           const text = await cRes.text();
-          const parsed = parseSha256Sums(text);
-          Object.assign(checksums, parsed);
+          const parsed = parseSha256Sums(text, conflictingChecksums);
+          for (const [name, hash] of Object.entries(parsed)) {
+            if (checksums[name] && checksums[name] !== hash) conflictingChecksums.add(name);
+            checksums[name] = hash;
+          }
         }
       } catch (e) {
         console.warn(`No se pudo descargar checksum file ${ca.name}:`, e);
       }
     }
 
-    // Assign SHA-256 hashes to each asset
+    // Compare independent release metadata when GitHub supplies both values.
     for (const asset of assets) {
-      if (checksums[asset.name]) {
-        asset.sha256 = checksums[asset.name];
-      } else if (asset.digest && asset.digest.toLowerCase().startsWith('sha256:')) {
-        asset.sha256 = asset.digest.substring(7).toLowerCase();
+      const digest = typeof asset.digest === 'string' && /^sha256:[a-f0-9]{64}$/i.test(asset.digest)
+        ? asset.digest.slice(7).toLowerCase() : undefined;
+      const listed = checksums[asset.name];
+      if (conflictingChecksums.has(asset.name) || (digest && listed && digest !== listed)) {
+        delete checksums[asset.name];
+      } else if (digest || listed) {
+        asset.sha256 = digest || listed;
         checksums[asset.name] = asset.sha256;
       }
     }

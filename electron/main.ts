@@ -3,17 +3,21 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { encryptVaultV2, decryptAnyVault, writeVaultToFile, readVaultFromFile, SecurityProfile } from './crypto';
 import { setupSSHHandlers } from './ssh';
+import { createSSHHostTrust } from './sshHostTrust';
+import { downloadVerifiedAsset } from './updateDownload';
 import { setupLocalTerminalHandlers } from './localTerminal';
 import type { VaultData } from '../src/types';
 
-process.env.DIST = path.join(__dirname, '../dist');
-process.env.VITE_PUBLIC = app.isPackaged ? process.env.DIST : path.join(process.env.DIST, '../public');
+const distPath = path.join(__dirname, '../dist');
+process.env.DIST = distPath;
+process.env.VITE_PUBLIC = app.isPackaged ? distPath : path.join(distPath, '../public');
 
 let win: BrowserWindow | null;
 let currentVaultPath: string | null = null;
 let cachedMasterPassword: string | null = null;
 
 const defaultVaultFile = path.join(app.getPath('userData'), 'relly_servers.vault');
+const sshHostTrust = createSSHHostTrust(path.join(app.getPath('userData'), 'ssh-host-trust.json'));
 
 function createWindow() {
   const iconPath = path.join(__dirname, '../public/icon.png');
@@ -32,7 +36,7 @@ function createWindow() {
     }
   });
 
-  const ssh = setupSSHHandlers(win);
+  const ssh = setupSSHHandlers(win, sshHostTrust);
   const localTerm = setupLocalTerminalHandlers(win);
 
   // Local Terminal Handlers
@@ -56,6 +60,8 @@ function createWindow() {
   ipcMain.handle('ssh:connect', async (_, { sessionId, server, key, cols, rows }) => {
     return ssh.connect(sessionId, server, key, cols, rows);
   });
+
+  ipcMain.handle('ssh:verifyHostKey', (_, { sessionId, fingerprint }) => ssh.verifyHostKey(sessionId, fingerprint));
 
   ipcMain.on('ssh:data', (_, { sessionId, data }) => {
     ssh.sendData(sessionId, data);
@@ -225,7 +231,7 @@ function createWindow() {
           scope: scopes || 'repo,gist,read:user'
         })
       });
-      const data = await res.json();
+      const data = await res.json() as { error_description?: string; message?: string };
       if (!res.ok) {
         return { success: false, error: data.error_description || data.message || `Error ${res.status}` };
       }
@@ -267,7 +273,7 @@ function createWindow() {
       const fileBuffer = await fs.readFile(filePath);
       const nodeCrypto = await import('node:crypto');
       const actualHash = nodeCrypto.createHash('sha256').update(fileBuffer).digest('hex').toLowerCase();
-      const matches = expectedHash ? actualHash === expectedHash.toLowerCase().trim() : true;
+      const matches = actualHash === expectedHash?.trim().toLowerCase();
       return { success: true, actualHash, matches, filePath, fileName: path.basename(filePath) };
     } catch (err: any) {
       return { success: false, error: err.message };
@@ -291,44 +297,22 @@ function createWindow() {
     const fileBuffer = await fs.readFile(filePath);
     const nodeCrypto = await import('node:crypto');
     const actualHash = nodeCrypto.createHash('sha256').update(fileBuffer).digest('hex').toLowerCase();
-    const matches = expectedHash ? actualHash === expectedHash.toLowerCase().trim() : true;
+    const matches = actualHash === expectedHash?.trim().toLowerCase();
     return { success: true, actualHash, matches, filePath, fileName: path.basename(filePath) };
   });
 
   ipcMain.handle('updater:downloadAndVerify', async (_, { url, fileName, expectedHash }: { url: string; fileName: string; expectedHash?: string }) => {
     try {
-      const downloadsDir = app.getPath('downloads');
-      const targetPath = path.join(downloadsDir, fileName);
-
-      const res = await fetch(url);
-      if (!res.ok) {
-        return { success: false, error: `Error HTTP ${res.status} al descargar el archivo.` };
-      }
-      const arrayBuffer = await res.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-
-      const nodeCrypto = await import('node:crypto');
-      const actualHash = nodeCrypto.createHash('sha256').update(buffer).digest('hex').toLowerCase();
-      const matches = expectedHash ? actualHash === expectedHash.toLowerCase().trim() : true;
-
-      await fs.writeFile(targetPath, buffer);
-      return {
-        success: true,
-        filePath: targetPath,
-        fileName,
-        actualHash,
-        matches,
-        size: buffer.length
-      };
-    } catch (err: any) {
-      return { success: false, error: err.message };
+      return await downloadVerifiedAsset(app.getPath('downloads'), url, fileName, expectedHash);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : 'No se pudo verificar el instalador.' };
     }
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
     win.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    win.loadFile(path.join(process.env.DIST, 'index.html'));
+    win.loadFile(path.join(distPath, 'index.html'));
   }
 }
 

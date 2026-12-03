@@ -27,6 +27,25 @@
 
 </div>
 
+## SSH server identity and hybrid key exchange
+
+On desktop, RellySSH compares the server's host key against a fingerprint saved locally for that hostname and port. On the first connection or after a key change, obtain the SHA-256 fingerprint from your server administrator or a trusted server console. Compare it with the fingerprint in the terminal, then enter the independently obtained value to connect. On a trusted server console, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` shows the Ed25519 host key fingerprint. Use the corresponding public key if the server offers another key type.
+
+For sensitive sessions, use a recent OpenSSH client from the local terminal. After verifying the host key in OpenSSH's `known_hosts`, require a hybrid exchange with the following command. Both ends need to support the algorithm.
+
+```sh
+ssh -o StrictHostKeyChecking=yes -o KexAlgorithms=mlkem768x25519-sha256 user@server.example
+```
+
+The integrated desktop SSH client uses `ssh2`. The connection badge shows the negotiated key exchange on hover. Android currently lacks a native SSH transport.
+
+For releases starting with v1.3.2, verify the provenance of `SHA256SUMS.txt` with the GitHub CLI, then use the manifest to check the files you downloaded. On Linux, the commands are:
+
+```sh
+gh attestation verify SHA256SUMS.txt --repo rellyssh/RellySSH --signer-workflow rellyssh/RellySSH/.github/workflows/release.yml
+sha256sum --ignore-missing --check SHA256SUMS.txt
+```
+
 ## 💡 Why RellySSH Over the Alternatives?
 
 Are you fed up with the current state of SSH clients? So were we.

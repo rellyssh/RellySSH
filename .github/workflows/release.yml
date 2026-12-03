@@ -78,6 +78,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -124,6 +126,11 @@ jobs:
           cd final-release
           sha256sum -- * > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
+
+      - name: Attest the release checksum manifest
+        uses: actions/attest@v4
+        with:
+          subject-path: final-release/SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:

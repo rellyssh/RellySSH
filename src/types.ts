@@ -21,6 +21,18 @@ export interface SSHServer {
   createdAt: string;
 }
 
+export interface SSHHostKeyCheck {
+  presented: string;
+  previous?: string;
+}
+
+export interface SSHConnectResult {
+  success: boolean;
+  error?: string;
+  hostKey?: SSHHostKeyCheck;
+  keyExchange?: string;
+}
+
 export interface VaultData {
   version: number;
   updatedAt: string;

@@ -1,5 +1,5 @@
 import type { IElectronAPI } from '../vite-env';
-import type { VaultData, SSHServer, SSHKey } from '../types';
+import type { VaultData, SSHKey } from '../types';
 
 /**
  * Mobile / Web Bridge for RellySSH (Android / iOS / Browser)
@@ -206,16 +206,10 @@ export const mobileBridge: IElectronAPI = {
     };
   },
 
-  connectSSH: async (sessionId: string, server: SSHServer) => {
-    setTimeout(() => {
-      const listeners = activeListeners.get(sessionId);
-      if (listeners?.data) {
-        listeners.data(`\r\n\x1b[36m⚡ [RellySSH Mobile]\x1b[0m Conectando a ${server.username}@${server.host}:${server.port}...\r\n`);
-        listeners.data(`\x1b[32m✔ Cliente SSH móvil inicializado en Android WebView.\x1b[0m\r\n`);
-      }
-    }, 150);
-    return { success: true };
-  },
+  connectSSH: async () => ({
+    success: false,
+    error: 'Este entorno todavía no dispone de un transporte SSH nativo.'
+  }),
 
   sendSSHData: (_sessionId: string, _data: string) => {},
   resizeSSH: () => {},

@@ -101,6 +101,21 @@ F578E70307973AB28350D5F88C2CB3EDE2FAE318A7B67234C80BCBB93822CAD7  rellyssh-1.2.0
   });
 
   describe('checkForUpdates', () => {
+    it('withholds verification metadata when release checksums disagree', async () => {
+      const name = 'Terminal.RellySSH.AppImage';
+      const digest = 'a'.repeat(64);
+      const asset = { id: 1, name, digest: `sha256:${digest}` };
+      const manifest = { id: 2, name: 'SHA256SUMS.txt', browser_download_url: 'https://example.test/manifest' };
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce(Response.json({ tag_name: 'v1.4.0', assets: [asset, manifest] }))
+        .mockResolvedValueOnce(new Response(`${'b'.repeat(64)}  ${name}\n${digest}  ${name}`));
+
+      const result = await checkForUpdates('1.3.2', undefined, fetcher);
+      expect(result.hasUpdate).toBe(true);
+      expect(result.latestRelease?.recommendedAsset?.sha256).toBeUndefined();
+      expect(result.latestRelease?.checksums[name]).toBeUndefined();
+    });
+
     it('detects when an update is available and downloads checksum files', async () => {
       const mockRelease = {
         tag_name: 'v1.4.0',

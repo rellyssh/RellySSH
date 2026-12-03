@@ -1,10 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
-import { Box, Flex, Button, Badge, IconButton } from '@radix-ui/themes';
+import { Box, Flex, Button, Badge, IconButton, Text, TextField } from '@radix-ui/themes';
 import { X, RefreshCw, Copy, ClipboardPaste, Maximize2, Radio } from 'lucide-react';
-import type { SSHServer, SSHKey } from '../types';
+import type { SSHServer, SSHKey, SSHConnectResult } from '../types';
 
 interface Props {
   sessionId: string;
@@ -41,6 +41,27 @@ export const TerminalTab: React.FC<Props> = ({
   const terminalInstanceRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const onUserInputRef = useRef(onUserInput);
   onUserInputRef.current = onUserInput;
+  const [connection, setConnection] = useState<SSHConnectResult | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [verifying, setVerifying] = useState(false);
+  const [verificationError, setVerificationError] = useState('');
+  const hostKey = connection?.hostKey;
+
+  const handleVerifyHost = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fingerprint = String(new FormData(event.currentTarget).get('fingerprint') || '');
+    setVerifying(true);
+    setVerificationError('');
+    try {
+      const result = await window.electronAPI.verifySSHHostKey?.(sessionId, fingerprint);
+      if (result?.success) setRetry((attempt) => attempt + 1);
+      else setVerificationError(result?.error || 'No se pudo verificar la huella.');
+    } catch {
+      setVerificationError('No se pudo guardar la huella SSH.');
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   useEffect(() => {
     if (terminalInstanceRef.current) {
@@ -57,6 +78,9 @@ export const TerminalTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (!containerRef.current) return;
+    let disposed = false;
+    setConnection(null);
+    setVerificationError('');
 
     const term = new Terminal({
       cursorBlink: true,
@@ -180,9 +204,15 @@ export const TerminalTab: React.FC<Props> = ({
       window.electronAPI
         .connectSSH(sessionId, server, sshKey, term.cols, term.rows)
         .then((res) => {
+          if (disposed) return;
+          setConnection(res);
           if (!res.success) {
             term.writeln(`\r\n\x1b[31m✖ Error de conexión: ${res.error}\x1b[0m\r\n`);
           }
+        }).catch(() => {
+          if (disposed) return;
+          setConnection({ success: false });
+          term.writeln('\r\n\x1b[31mNo se pudo iniciar la conexión SSH.\x1b[0m\r\n');
         });
 
       unsubscribeData = window.electronAPI.onSSHData(sessionId, (data) => {
@@ -194,6 +224,7 @@ export const TerminalTab: React.FC<Props> = ({
       });
 
       unsubscribeClose = window.electronAPI.onSSHClose(sessionId, () => {
+        setConnection({ success: false });
         term.writeln(`\r\n\x1b[33m⚡ Sesión SSH cerrada.\x1b[0m\r\n`);
       });
 
@@ -212,6 +243,7 @@ export const TerminalTab: React.FC<Props> = ({
     resizeObserver.observe(containerRef.current);
 
     return () => {
+      disposed = true;
       userInputSubscription?.dispose();
       unsubscribeData();
       unsubscribeError();
@@ -224,7 +256,7 @@ export const TerminalTab: React.FC<Props> = ({
       }
       term.dispose();
     };
-  }, [sessionId, server, sshKey, isLocal]);
+  }, [sessionId, server, sshKey, isLocal, retry]);
 
   const handleCopySelection = () => {
     const term = terminalInstanceRef.current?.term;
@@ -304,8 +336,9 @@ export const TerminalTab: React.FC<Props> = ({
         }}
       >
         <Flex align="center" gap="2" style={{ minWidth: 0, overflow: 'hidden' }}>
-          <Badge color={isLocal ? 'blue' : 'green'} variant="surface" size="1">
-            {isLocal ? 'Local' : 'Conectado'}
+          <Badge color={isLocal ? 'blue' : connection?.success ? 'green' : 'amber'} variant="surface" size="1"
+            title={connection?.keyExchange ? `Intercambio de claves SSH: ${connection.keyExchange}` : undefined}>
+            {isLocal ? 'Local' : connection?.success ? 'Conectado' : hostKey ? 'Sin verificar' : connection ? 'Desconectado' : 'Conectando'}
           </Badge>
           <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
             {isLocal ? 'Terminal Local' : server?.name}
@@ -410,6 +443,26 @@ export const TerminalTab: React.FC<Props> = ({
           </IconButton>
         </Flex>
       </Flex>
+
+      {hostKey && (
+        <Box px="3" py="2" style={{ background: 'var(--amber-3)', overflowWrap: 'anywhere' }}>
+          <form onSubmit={handleVerifyHost} onClick={(event) => event.stopPropagation()}>
+            <Flex direction="column" gap="2">
+              <Text size="2" weight="bold">{hostKey.previous ? 'Cambió la huella del servidor SSH' : 'Verificá la identidad del servidor SSH'}</Text>
+              {hostKey.previous && <Text size="1">Guardada <code>{hostKey.previous}</code></Text>}
+              <Text size="1">Recibida <code>{hostKey.presented}</code></Text>
+              <label>
+                <Text size="1">Ingresá la huella SHA-256 obtenida de tu administrador o de una consola confiable.</Text>
+                <TextField.Root name="fingerprint" placeholder="SHA256:…" autoComplete="off" spellCheck={false} required size="1" />
+              </label>
+              {verificationError && <Text size="1" color="red" role="alert">{verificationError}</Text>}
+              <Button type="submit" size="1" variant="soft" disabled={verifying}>
+                {verifying ? 'Verificando…' : 'Verificar y reconectar'}
+              </Button>
+            </Flex>
+          </form>
+        </Box>
+      )}
 
       {/* Terminal Viewport */}
       <Box

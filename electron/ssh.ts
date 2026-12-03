@@ -1,15 +1,17 @@
-import { Client, type ClientChannel } from 'ssh2';
-import { BrowserWindow } from 'electron';
-import type { SSHServer, SSHKey } from '../src/types';
+import { Client, type ClientChannel, type ConnectConfig } from 'ssh2';
+import type { BrowserWindow } from 'electron';
+import type { SSHServer, SSHKey, SSHConnectResult, SSHHostKeyCheck } from '../src/types';
+import { sshHostFingerprint, type SSHHostTrust } from './sshHostTrust';
 
 interface ActiveSession {
   client: Client;
   stream?: ClientChannel;
 }
 
-const sessions = new Map<string, ActiveSession>();
+export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust) {
+  const sessions = new Map<string, ActiveSession>();
+  const pending = new Map<string, SSHHostKeyCheck & { host: string; port: number }>();
 
-export function setupSSHHandlers(win: BrowserWindow) {
   return {
     async connect(
       sessionId: string,
@@ -17,63 +19,93 @@ export function setupSSHHandlers(win: BrowserWindow) {
       key?: SSHKey,
       termCols = 80,
       termRows = 24
-    ): Promise<{ success: boolean; error?: string }> {
+    ): Promise<SSHConnectResult> {
+      pending.delete(sessionId);
       return new Promise((resolve) => {
+        const conn = new Client();
+        const previous = sessions.get(sessionId);
+        const session: ActiveSession = { client: conn };
+        sessions.set(sessionId, session);
+        previous?.client.end();
+        const isCurrent = () => sessions.get(sessionId) === session;
+        const removeSession = () => {
+          if (isCurrent()) sessions.delete(sessionId);
+        };
         try {
-          const conn = new Client();
-          sessions.set(sessionId, { client: conn });
+          const port = server.port || 22;
+          let keyExchange: string | undefined;
+          let verificationError: string | undefined;
+          conn.on('handshake', (algorithms) => { keyExchange = algorithms.kex; });
 
           conn.on('ready', () => {
             conn.shell({ term: 'xterm-256color', cols: termCols, rows: termRows }, (err, stream) => {
+              if (!isCurrent()) return;
               if (err) {
                 conn.end();
-                sessions.delete(sessionId);
+                removeSession();
                 return resolve({ success: false, error: err.message });
               }
 
-              const session = sessions.get(sessionId);
-              if (session) {
-                session.stream = stream;
-              }
+              session.stream = stream;
 
               stream.on('data', (data: Buffer) => {
-                if (!win.isDestroyed()) {
+                if (isCurrent() && !win.isDestroyed()) {
                   win.webContents.send(`ssh:data:${sessionId}`, data.toString('utf-8'));
                 }
               });
 
               stream.stderr.on('data', (data: Buffer) => {
-                if (!win.isDestroyed()) {
+                if (isCurrent() && !win.isDestroyed()) {
                   win.webContents.send(`ssh:data:${sessionId}`, data.toString('utf-8'));
                 }
               });
 
               stream.on('close', () => {
-                if (!win.isDestroyed()) {
+                if (isCurrent() && !win.isDestroyed()) {
                   win.webContents.send(`ssh:close:${sessionId}`);
                 }
                 conn.end();
-                sessions.delete(sessionId);
+                removeSession();
               });
 
-              resolve({ success: true });
+              resolve({ success: true, keyExchange });
             });
           });
 
           conn.on('error', (err) => {
-            if (!win.isDestroyed()) {
-              win.webContents.send(`ssh:error:${sessionId}`, err.message);
+            const hostKey = isCurrent() ? pending.get(sessionId) : undefined;
+            const error = verificationError || err.message;
+            if (isCurrent() && session.stream && !win.isDestroyed()) {
+              win.webContents.send(`ssh:error:${sessionId}`, error);
             }
-            sessions.delete(sessionId);
-            resolve({ success: false, error: err.message });
+            removeSession();
+            resolve({ success: false, error, hostKey });
+          });
+          conn.on('close', () => {
+            removeSession();
+            resolve({ success: false, error: 'El servidor cerró la conexión SSH.' });
           });
 
-          const config: Record<string, any> = {
+          const config: ConnectConfig = {
             host: server.host,
-            port: server.port || 22,
+            port,
             username: server.username,
             readyTimeout: 20000,
-            keepaliveInterval: 10000
+            keepaliveInterval: 10000,
+            hostVerifier: (key: Buffer, verify: (accepted: boolean) => void) => {
+              const presented = sshHostFingerprint(key);
+              trust.get(server.host, port).then((previous) => {
+                if (!isCurrent()) return verify(false);
+                if (previous === presented) return verify(true);
+                verificationError = previous ? 'Cambió la huella del servidor SSH.' : 'El servidor SSH todavía no está verificado.';
+                // A rekey of a live connection must fail closed as well.
+                if (!session.stream) pending.set(sessionId, { host: server.host, port, presented, previous });
+                verify(false);
+              }, (error: unknown) => {
+                verificationError = error instanceof Error ? error.message : 'No se pudo leer la huella del servidor SSH.';
+                verify(false);
+              });
+            }
           };
 
           if (server.authType === 'password') {
@@ -86,10 +118,26 @@ export function setupSSHHandlers(win: BrowserWindow) {
           }
 
           conn.connect(config);
-        } catch (err: any) {
-          resolve({ success: false, error: err.message || 'Unknown SSH error' });
+        } catch (error) {
+          removeSession();
+          resolve({ success: false, error: error instanceof Error ? error.message : 'Error de conexión SSH.' });
         }
       });
+    },
+
+    async verifyHostKey(sessionId: string, fingerprint: string) {
+      const request = pending.get(sessionId);
+      if (!request || typeof fingerprint !== 'string' || fingerprint.trim() !== request.presented) {
+        return { success: false, error: 'La huella ingresada no coincide con la del servidor.' };
+      }
+
+      try {
+        await trust.save(request.host, request.port, request.previous, request.presented);
+        if (pending.get(sessionId) === request) pending.delete(sessionId);
+        return { success: true };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : 'No se pudo guardar la huella SSH.' };
+      }
     },
 
     sendData(sessionId: string, data: string) {
@@ -107,6 +155,7 @@ export function setupSSHHandlers(win: BrowserWindow) {
     },
 
     disconnect(sessionId: string) {
+      pending.delete(sessionId);
       const session = sessions.get(sessionId);
       if (session) {
         try {

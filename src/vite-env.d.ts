@@ -2,7 +2,7 @@
 
 declare module '*.css';
 
-import type { SSHServer, SSHKey, VaultData } from './types';
+import type { SSHServer, SSHKey, VaultData, SSHConnectResult } from './types';
 
 export interface IElectronAPI {
   getDefaultVaultPath: () => Promise<string>;
@@ -23,7 +23,8 @@ export interface IElectronAPI {
   onLocalData: (sessionId: string, callback: (data: string) => void) => () => void;
   onLocalClose: (sessionId: string, callback: () => void) => () => void;
 
-  connectSSH: (sessionId: string, server: SSHServer, key?: SSHKey, cols?: number, rows?: number) => Promise<{ success: boolean; error?: string }>;
+  connectSSH: (sessionId: string, server: SSHServer, key?: SSHKey, cols?: number, rows?: number) => Promise<SSHConnectResult>;
+  verifySSHHostKey?: (sessionId: string, fingerprint: string) => Promise<{ success: boolean; error?: string }>;
   sendSSHData: (sessionId: string, data: string) => void;
   resizeSSH: (sessionId: string, cols: number, rows: number) => void;
   disconnectSSH: (sessionId: string) => void;

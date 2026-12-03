@@ -147,7 +147,10 @@ export const UpdatePanel: React.FC<Props> = ({
 
     try {
       if (window.electronAPI?.downloadAndVerifyAsset) {
-        // En Electron descargamos a disco y verificamos hash nativo
+        if (!asset.sha256) {
+          setDownloadStatus({ success: false, error: 'No hay un SHA-256 válido y consistente para este instalador.' });
+          return;
+        }
         const res = await window.electronAPI.downloadAndVerifyAsset(
           asset.downloadUrl,
           asset.name,
@@ -388,14 +391,14 @@ export const UpdatePanel: React.FC<Props> = ({
                         size="2"
                         variant="solid"
                         color="cyan"
-                        disabled={downloadingAssetId === recommendedAsset.id}
+                        disabled={downloadingAssetId === recommendedAsset.id || (!!window.electronAPI?.downloadAndVerifyAsset && !recommendedAsset.sha256)}
                         onClick={() => handleDownloadAndVerify(recommendedAsset)}
                         style={{ cursor: 'pointer' }}
                       >
                         <Download size={15} style={{ marginRight: 6 }} />
                         {downloadingAssetId === recommendedAsset.id
                           ? 'Descargando...'
-                          : `Descargar y Verificar (${recommendedAsset.name})`}
+                          : `${window.electronAPI?.downloadAndVerifyAsset ? 'Descargar y verificar' : 'Abrir descarga'} (${recommendedAsset.name})`}
                       </Button>
                     )}
                     <Button
@@ -657,7 +660,7 @@ export const UpdatePanel: React.FC<Props> = ({
                               </Flex>
                             ) : (
                               <Text size="1" color="gray" mt="1">
-                                Hash no listado en manifiesto
+                                SHA-256 ausente o inconsistente
                               </Text>
                             )}
                           </Box>
@@ -679,7 +682,7 @@ export const UpdatePanel: React.FC<Props> = ({
                               size="1"
                               variant={isRecommended ? 'solid' : 'soft'}
                               color={isRecommended ? 'cyan' : 'iris'}
-                              disabled={isDownloadingThis}
+                              disabled={isDownloadingThis || (!!window.electronAPI?.downloadAndVerifyAsset && !asset.sha256)}
                               onClick={() => handleDownloadAndVerify(asset)}
                               style={{ cursor: 'pointer' }}
                             >
