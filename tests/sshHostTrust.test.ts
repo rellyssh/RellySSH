@@ -1,14 +1,39 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Server, type Connection } from 'ssh2';
+import { Server, utils, type Connection } from 'ssh2';
 import { describe, expect, it, vi } from 'vitest';
 import { setupSSHHandlers } from '../electron/ssh';
 import { createSSHHostTrust, sshHostFingerprint } from '../electron/sshHostTrust';
+import { checkOpenSSHHostKey, type OpenSSHHostKeyStatus } from '../electron/openSSHHostTrust';
 import type { SSHServer } from '../src/types';
 
 describe('SSH host trust', () => {
+  it.runIf(process.platform !== 'win32')('uses the OpenSSH lookup for hashed entries, ports and revoked keys', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'rellyssh-known-hosts-'));
+    try {
+      const file = path.join(directory, 'known_hosts');
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const parsed = utils.parseKey(privateKey.export({ format: 'pem', type: 'pkcs1' }));
+      if (parsed instanceof Error) throw parsed;
+      const key = parsed.getPublicSSH();
+      const entry = `${parsed.type} ${key.toString('base64')}`;
+      const salt = Buffer.alloc(20, 1);
+      const hash = createHmac('sha1', salt).update('[example.test]:2222').digest('base64');
+      await writeFile(file, `|1|${salt.toString('base64')}|${hash} ${entry}\n@cert-authority example.test ${entry}\n`);
+      await expect(checkOpenSSHHostKey('EXAMPLE.TEST', 2222, key, [file])).resolves.toBe('trusted');
+      await expect(checkOpenSSHHostKey('example.test', 22, key, [file])).resolves.toBe('unknown');
+      await expect(checkOpenSSHHostKey('example.test', 2200, key, [file])).resolves.toBe('unknown');
+
+      const systemFile = path.join(directory, 'ssh_known_hosts');
+      await writeFile(systemFile, `@revoked [example.test]:2222 ${entry}\n`);
+      await expect(checkOpenSSHHostKey('example.test', 2222, key, [file, systemFile])).resolves.toBe('revoked');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps pins by hostname and port and refuses stale replacements', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'rellyssh-trust-'));
     try {
@@ -53,7 +78,8 @@ describe('SSH host trust', () => {
 
     const window = { isDestroyed: () => false, webContents: { send: vi.fn() } } as unknown as Electron.BrowserWindow;
     const trust = createSSHHostTrust(path.join(directory, 'trust.json'));
-    const ssh = setupSSHHandlers(window, trust);
+    let knownHost: OpenSSHHostKeyStatus = 'unknown';
+    const ssh = setupSSHHandlers(window, trust, async () => knownHost);
     try {
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
@@ -64,9 +90,16 @@ describe('SSH host trust', () => {
         id: 'local', name: 'Local fixture', host: '127.0.0.1', port,
         username: 'fixture', authType: 'password', password: 'fixture', createdAt: ''
       };
+      knownHost = 'trusted';
+      await expect(ssh.connect('test', config)).resolves.toMatchObject({ success: true });
+      await expect(trust.get(config.host, port)).resolves.toBeUndefined();
+      ssh.disconnect('test');
+      authenticate.mockClear();
+      knownHost = 'unknown';
       const first = await ssh.connect('test', config);
       expect(first.success).toBe(false);
       expect(first.hostKey?.presented).toMatch(/^SHA256:/);
+      expect(first.hostKey?.keyType).toBe('ssh-rsa');
       expect(authenticate).not.toHaveBeenCalled();
       const presented = first.hostKey!.presented;
       const wrong = sshHostFingerprint(Buffer.from('another key'));
@@ -78,9 +111,17 @@ describe('SSH host trust', () => {
 
       authenticate.mockClear();
       await trust.save(config.host, port, presented, wrong);
+      knownHost = 'trusted';
       await expect(ssh.connect('test', config)).resolves.toMatchObject({
         success: false, hostKey: { previous: wrong, presented }
       });
+      expect(authenticate).not.toHaveBeenCalled();
+
+      await trust.save(config.host, port, wrong, presented);
+      knownHost = 'revoked';
+      const revoked = await ssh.connect('test', config);
+      expect(revoked).toMatchObject({ success: false, error: expect.stringContaining('revocada') });
+      expect(revoked.hostKey).toBeUndefined();
       expect(authenticate).not.toHaveBeenCalled();
     } finally {
       ssh.disconnect('test');

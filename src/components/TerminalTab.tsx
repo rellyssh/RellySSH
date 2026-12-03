@@ -6,6 +6,14 @@ import { Box, Flex, Button, Badge, IconButton, Text, TextField } from '@radix-ui
 import { X, RefreshCw, Copy, ClipboardPaste, Maximize2, Radio } from 'lucide-react';
 import type { SSHServer, SSHKey, SSHConnectResult } from '../types';
 
+const opensshKeyFiles: Record<string, string> = {
+  'ssh-ed25519': 'ssh_host_ed25519_key.pub',
+  'ssh-rsa': 'ssh_host_rsa_key.pub',
+  'ecdsa-sha2-nistp256': 'ssh_host_ecdsa_key.pub',
+  'ecdsa-sha2-nistp384': 'ssh_host_ecdsa_key.pub',
+  'ecdsa-sha2-nistp521': 'ssh_host_ecdsa_key.pub'
+};
+
 interface Props {
   sessionId: string;
   server?: SSHServer;
@@ -46,6 +54,8 @@ export const TerminalTab: React.FC<Props> = ({
   const [verifying, setVerifying] = useState(false);
   const [verificationError, setVerificationError] = useState('');
   const hostKey = connection?.hostKey;
+  const hostKeyFile = hostKey?.keyType && Object.hasOwn(opensshKeyFiles, hostKey.keyType)
+    ? opensshKeyFiles[hostKey.keyType] : undefined;
 
   const handleVerifyHost = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -450,9 +460,12 @@ export const TerminalTab: React.FC<Props> = ({
             <Flex direction="column" gap="2">
               <Text size="2" weight="bold">{hostKey.previous ? 'Cambió la huella del servidor SSH' : 'Verificá la identidad del servidor SSH'}</Text>
               {hostKey.previous && <Text size="1">Guardada <code>{hostKey.previous}</code></Text>}
-              <Text size="1">Recibida <code>{hostKey.presented}</code></Text>
+              <Text size="1">Recibida {hostKey.keyType && <code>{hostKey.keyType}</code>} <code>{hostKey.presented}</code></Text>
+              {hostKeyFile && (
+                <Text size="1">En la consola web del proveedor o en la consola de tu servidor Linux, ejecutá <code>ssh-keygen -lf /etc/ssh/{hostKeyFile}</code>.</Text>
+              )}
               <label>
-                <Text size="1">Ingresá la huella SHA-256 obtenida de tu administrador o de una consola confiable.</Text>
+                <Text size="1">Si coincide con la recibida, pegá la huella que te dio la consola o tu administrador.</Text>
                 <TextField.Root name="fingerprint" placeholder="SHA256:…" autoComplete="off" spellCheck={false} required size="1" />
               </label>
               {verificationError && <Text size="1" color="red" role="alert">{verificationError}</Text>}

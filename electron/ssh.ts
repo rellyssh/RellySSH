@@ -1,14 +1,15 @@
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2';
 import type { BrowserWindow } from 'electron';
 import type { SSHServer, SSHKey, SSHConnectResult, SSHHostKeyCheck } from '../src/types';
-import { sshHostFingerprint, type SSHHostTrust } from './sshHostTrust';
+import { sshHostFingerprint, sshHostKeyType, type SSHHostTrust } from './sshHostTrust';
+import { checkOpenSSHHostKey } from './openSSHHostTrust';
 
 interface ActiveSession {
   client: Client;
   stream?: ClientChannel;
 }
 
-export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust) {
+export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkKnownHosts = checkOpenSSHHostKey) {
   const sessions = new Map<string, ActiveSession>();
   const pending = new Map<string, SSHHostKeyCheck & { host: string; port: number }>();
 
@@ -94,12 +95,18 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust) {
             keepaliveInterval: 10000,
             hostVerifier: (key: Buffer, verify: (accepted: boolean) => void) => {
               const presented = sshHostFingerprint(key);
-              trust.get(server.host, port).then((previous) => {
+              Promise.all([trust.get(server.host, port), checkKnownHosts(server.host, port, key)]).then(([previous, knownHost]) => {
                 if (!isCurrent()) return verify(false);
-                if (previous === presented) return verify(true);
+                if (knownHost === 'revoked') {
+                  verificationError = 'OpenSSH marcó como revocada la clave de este servidor.';
+                  return verify(false);
+                }
+                if (previous ? previous === presented : knownHost === 'trusted') return verify(true);
                 verificationError = previous ? 'Cambió la huella del servidor SSH.' : 'El servidor SSH todavía no está verificado.';
                 // A rekey of a live connection must fail closed as well.
-                if (!session.stream) pending.set(sessionId, { host: server.host, port, presented, previous });
+                if (!session.stream) {
+                  pending.set(sessionId, { host: server.host, port, presented, previous, keyType: sshHostKeyType(key) });
+                }
                 verify(false);
               }, (error: unknown) => {
                 verificationError = error instanceof Error ? error.message : 'No se pudo leer la huella del servidor SSH.';

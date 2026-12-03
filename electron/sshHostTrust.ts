@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 
+export function sshHostKeyType(key: Buffer): string | undefined {
+  const length = key.length >= 4 ? key.readUInt32BE(0) : 0;
+  if (length > 0 && length <= key.length - 4) return key.toString('ascii', 4, 4 + length);
+}
+
 export function sshHostFingerprint(key: Buffer): string {
   return `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`;
 }

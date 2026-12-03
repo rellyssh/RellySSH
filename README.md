@@ -29,7 +29,9 @@
 
 ## SSH server identity and hybrid key exchange
 
-On desktop, RellySSH compares the server's host key against a fingerprint saved locally for that hostname and port. On the first connection or after a key change, obtain the SHA-256 fingerprint from your server administrator or a trusted server console. Compare it with the fingerprint in the terminal, then enter the independently obtained value to connect. On a trusted server console, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` shows the Ed25519 host key fingerprint. Use the corresponding public key if the server offers another key type.
+On desktop, RellySSH compares the server's host key against a fingerprint saved locally for that hostname and port. If RellySSH has no saved fingerprint and OpenSSH is available, it also accepts an exact key match in the standard local `known_hosts` files. A changed fingerprint saved in RellySSH still requires manual verification. A key marked as revoked in those OpenSSH files is rejected.
+
+If neither program knows the server, obtain the SHA-256 fingerprint from your server administrator or a trusted console, such as your hosting provider's web console. RellySSH shows the key type and the OpenSSH command for the corresponding default Linux key file. Compare the fingerprint and enter the value you got from the trusted source.
 
 For sensitive sessions, use a recent OpenSSH client from the local terminal. After verifying the host key in OpenSSH's `known_hosts`, require a hybrid exchange with the following command. Both ends need to support the algorithm.
 

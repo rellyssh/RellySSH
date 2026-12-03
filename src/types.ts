@@ -24,6 +24,7 @@ export interface SSHServer {
 export interface SSHHostKeyCheck {
   presented: string;
   previous?: string;
+  keyType?: string;
 }
 
 export interface SSHConnectResult {
