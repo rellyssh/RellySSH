@@ -140,6 +140,24 @@ export const TerminalTab: React.FC<Props> = ({
       }
     });
 
+    // xterm also emits protocol replies in onData. Its core flags actual user input
+    // immediately before that event. If the hook is unavailable, keep input local.
+    const coreService = (term as unknown as {
+      _core?: { coreService?: { onUserInput?: (listener: () => void) => { dispose(): void } } };
+    })._core?.coreService;
+    let isUserInput = false;
+    const userInputSubscription = coreService?.onUserInput?.(() => { isUserInput = true; });
+    term.onData((data) => {
+      const shouldBroadcast = isUserInput;
+      isUserInput = false;
+      if (isLocal) {
+        window.electronAPI.sendLocalData(sessionId, data);
+      } else if (server) {
+        window.electronAPI.sendSSHData(sessionId, data);
+      }
+      if (shouldBroadcast) onUserInputRef.current?.(data);
+    });
+
     let unsubscribeData: () => void = () => {};
     let unsubscribeClose: () => void = () => {};
     let unsubscribeError: () => void = () => {};
@@ -156,10 +174,6 @@ export const TerminalTab: React.FC<Props> = ({
         term.writeln(`\r\n\x1b[33m⚡ Proceso local terminado.\x1b[0m\r\n`);
       });
 
-      term.onData((data) => {
-        window.electronAPI.sendLocalData(sessionId, data);
-        onUserInputRef.current?.(data);
-      });
     } else if (server) {
       term.writeln(`\x1b[36m⚡ Conectando a ${server.username}@${server.host}:${server.port}...\x1b[0m\r\n`);
 
@@ -183,10 +197,6 @@ export const TerminalTab: React.FC<Props> = ({
         term.writeln(`\r\n\x1b[33m⚡ Sesión SSH cerrada.\x1b[0m\r\n`);
       });
 
-      term.onData((data) => {
-        window.electronAPI.sendSSHData(sessionId, data);
-        onUserInputRef.current?.(data);
-      });
     }
 
     const resizeObserver = new ResizeObserver(() => {
@@ -202,6 +212,7 @@ export const TerminalTab: React.FC<Props> = ({
     resizeObserver.observe(containerRef.current);
 
     return () => {
+      userInputSubscription?.dispose();
       unsubscribeData();
       unsubscribeError();
       unsubscribeClose();
@@ -307,8 +318,10 @@ export const TerminalTab: React.FC<Props> = ({
 
           {/* Broadcast status toggle pill */}
           {onToggleBroadcast && (
-            <Badge
+            <Button
+              type="button"
               size="1"
+              aria-pressed={isBroadcastTarget}
               color={isBroadcastTarget ? (isLiveBroadcast ? 'amber' : 'iris') : 'gray'}
               variant={isBroadcastTarget ? 'solid' : 'surface'}
               style={{
@@ -328,7 +341,7 @@ export const TerminalTab: React.FC<Props> = ({
             >
               <Radio size={10} />
               {isBroadcastTarget ? 'Broadcast' : '+ Broadcast'}
-            </Badge>
+            </Button>
           )}
         </Flex>
 

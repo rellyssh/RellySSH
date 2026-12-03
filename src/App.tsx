@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Flex,
   Box,
@@ -38,8 +38,7 @@ import {
   RefreshCw,
   LayoutGrid,
   Radio,
-  Columns,
-  Maximize2
+  Columns
 } from 'lucide-react';
 import { GitHubLogoIcon } from '@radix-ui/react-icons';
 import type { VaultData, SSHServer, SSHKey } from './types';
@@ -47,12 +46,14 @@ import { UnlockScreen } from './components/UnlockScreen';
 import { ServerModal } from './components/ServerModal';
 import { KeyModal } from './components/KeyModal';
 import { TerminalTab } from './components/TerminalTab';
-import { BroadcastBar } from './components/BroadcastBar';
 import { GitHubSyncPanel } from './components/GitHubSyncPanel';
 import { UpdatePanel } from './components/UpdatePanel';
 import { getGitHubConfig, saveGitHubConfig, pushVaultToGitHub } from './services/githubSync';
-import { checkForUpdates, type UpdateCheckResult } from './services/updateChecker';
-import { getTerminalGridLayout } from './utils/gridLayout';
+import { checkForUpdates, CURRENT_APP_VERSION, type UpdateCheckResult } from './services/updateChecker';
+import {
+  createMosaic, getBroadcastTargets, getSplitEdge, getTileBounds, moveTerminal, removeTile, splitTile,
+  type SplitEdge, type TerminalSplit
+} from './utils/terminalWorkspace';
 import logoSvg from './assets/logo.svg';
 
 interface OpenSession {
@@ -84,13 +85,22 @@ export default function App() {
   const [sessions, setSessions] = useState<OpenSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
-  // Multi-terminal layout & broadcast state (Termius-like Split Grid)
-  const [layoutMode, setLayoutMode] = useState<'single' | 'grid'>('single');
-  const [gridFilterMode, setGridFilterMode] = useState<'all' | 'broadcastOnly'>('all');
-  const [isBroadcastOpen, setIsBroadcastOpen] = useState<boolean>(false);
-  const [isLiveBroadcast, setIsLiveBroadcast] = useState<boolean>(false);
-  const [selectedBroadcastSessionIds, setSelectedBroadcastSessionIds] = useState<string[]>([]);
+  const [mosaic, setMosaic] = useState<TerminalSplit | null>(null);
+  const [broadcastEnabled, setBroadcastEnabled] = useState(false);
+  const [excludedBroadcastIds, setExcludedBroadcastIds] = useState<string[]>([]);
+  const draggedSessionId = useRef<string | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ target: string; edge: SplitEdge | 'tab' } | null>(null);
 
+  const tileBounds = getTileBounds(mosaic);
+  const visibleTiles = activeSessionId && tileBounds.has(activeSessionId)
+    ? sessions.filter(({ sessionId }) => tileBounds.has(sessionId))
+    : [];
+  const isGridMode = visibleTiles.length >= 2;
+  const eligibleTiles = visibleTiles.filter(({ sessionId }) => !excludedBroadcastIds.includes(sessionId));
+  const canBroadcast = isGridMode && eligibleTiles.length >= 2;
+  const isBroadcasting = broadcastEnabled && canBroadcast;
+
+  const terminalAreaRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Comprobación de actualizaciones en segundo plano al iniciar
@@ -133,12 +143,9 @@ export default function App() {
     setVault(null);
     setCurrentPath('');
     setSessions([]);
-    setSelectedBroadcastSessionIds([]);
-    setIsBroadcastOpen(false);
-    setIsLiveBroadcast(false);
-    setLayoutMode('single');
-    setGridFilterMode('all');
-    setActiveSessionId(null);
+    setExcludedBroadcastIds([]);
+    setMosaic(null);
+    hideTerminals();
     showToast('Bóveda bloqueada con éxito.');
   };
 
@@ -232,7 +239,7 @@ export default function App() {
   const handleConnect = (server: SSHServer) => {
     const sessionId = crypto.randomUUID();
     setSessions((prev) => [...prev, { sessionId, name: server.name, server }]);
-    setSelectedBroadcastSessionIds((prev) => [...prev, sessionId]);
+    setBroadcastEnabled(false);
     setActiveSessionId(sessionId);
   };
 
@@ -240,103 +247,93 @@ export default function App() {
     const sessionId = crypto.randomUUID();
     const count = sessions.filter((p) => p.isLocal).length + 1;
     setSessions((prev) => [...prev, { sessionId, name: `Local #${count}`, isLocal: true }]);
-    setSelectedBroadcastSessionIds((prev) => [...prev, sessionId]);
+    setBroadcastEnabled(false);
+    setActiveSessionId(sessionId);
+  };
+
+  const hideTerminals = () => {
+    setBroadcastEnabled(false);
+    setActiveSessionId(null);
+  };
+
+  const activateSession = (sessionId: string) => {
+    if (!tileBounds.has(sessionId)) setBroadcastEnabled(false);
     setActiveSessionId(sessionId);
   };
 
   const handleCloseSession = (sessionId: string) => {
-    setSessions((prev) => {
-      const remaining = prev.filter((s) => s.sessionId !== sessionId);
-      if (activeSessionId === sessionId) {
-        setActiveSessionId(remaining.length > 0 ? remaining[remaining.length - 1].sessionId : null);
-      }
-      return remaining;
-    });
-    setSelectedBroadcastSessionIds((prev) => prev.filter((id) => id !== sessionId));
+    const remaining = sessions.filter((session) => session.sessionId !== sessionId);
+    const nextMosaic = mosaic ? removeTile(mosaic, sessionId) : null;
+    const remainingTiles = [...getTileBounds(nextMosaic).keys()];
+    setSessions(remaining);
+    setMosaic(remainingTiles.length >= 2 ? nextMosaic : null);
+    if (activeSessionId === sessionId) {
+      setActiveSessionId((isGridMode ? remainingTiles.at(-1) : undefined) ?? remaining.at(-1)?.sessionId ?? null);
+    }
+    if (eligibleTiles.filter((session) => session.sessionId !== sessionId).length < 2) {
+      setBroadcastEnabled(false);
+    }
+    setExcludedBroadcastIds((prev) => prev.filter((id) => id !== sessionId));
   };
 
-  // Layout & Broadcast handlers (Termius-like multi-terminal execution & split screen)
   const handleToggleLayoutMode = () => {
-    setLayoutMode((prev) => {
-      const next = prev === 'grid' ? 'single' : 'grid';
-      showToast(next === 'grid' ? 'Vista en mosaico activada: todas las terminales en pantalla.' : 'Vista de pestaña individual activada.');
-      setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
-      return next;
-    });
+    if (sessions.length < 2) return;
+    setBroadcastEnabled(false);
+    setMosaic(isGridMode ? null : createMosaic(sessions.map(({ sessionId }) => sessionId)));
+    if (!activeSessionId) setActiveSessionId(sessions[0].sessionId);
   };
 
   const handleToggleBroadcast = () => {
-    if (sessions.length === 0) {
-      showToast('Abre al menos una sesión de terminal para emitir comandos.');
-      return;
-    }
-    setIsBroadcastOpen((prev) => {
-      const next = !prev;
-      // Al abrir broadcast con 2 o más sesiones, activamos la vista en mosaico automáticamente estilo Termius
-      if (next && sessions.length >= 2) {
-        setLayoutMode('grid');
-        setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
-      }
-      return next;
-    });
+    if (!canBroadcast) return;
+    setBroadcastEnabled(!broadcastEnabled);
+    terminalAreaRef.current?.querySelector<HTMLElement>('[data-active-terminal] .xterm-helper-textarea')?.focus();
   };
 
   const handleToggleBroadcastSession = (sessionId: string) => {
-    setSelectedBroadcastSessionIds((prev) =>
-      prev.includes(sessionId) ? prev.filter((id) => id !== sessionId) : [...prev, sessionId]
+    const wasExcluded = excludedBroadcastIds.includes(sessionId);
+    if (!wasExcluded && eligibleTiles.length <= 2) setBroadcastEnabled(false);
+    setExcludedBroadcastIds((prev) =>
+      wasExcluded ? prev.filter((id) => id !== sessionId) : [...prev, sessionId]
     );
   };
 
-  const handleSelectAllBroadcastSessions = () => {
-    setSelectedBroadcastSessionIds(sessions.map((s) => s.sessionId));
-  };
-
-  const handleDeselectAllBroadcastSessions = () => {
-    setSelectedBroadcastSessionIds([]);
-  };
-
-  const handleToggleLiveBroadcast = () => {
-    setIsLiveBroadcast((prev) => {
-      const next = !prev;
-      if (next) {
-        showToast('⚠️ Modo Teclado en Vivo activado: tu escritura se replicará en las terminales seleccionadas.');
-      } else {
-        showToast('Modo Teclado en Vivo desactivado.');
-      }
-      return next;
-    });
-  };
-
-  const handleSendBroadcastCommand = (command: string) => {
-    const cmd = command.trim();
-    if (!cmd) return;
-    const targets = sessions.filter((s) => selectedBroadcastSessionIds.includes(s.sessionId));
-    if (targets.length === 0) {
-      showToast('Selecciona al menos una terminal para emitir el comando.');
-      return;
-    }
-    const payload = cmd + '\r\n';
-    targets.forEach((s) => {
-      if (s.isLocal) {
-        window.electronAPI.sendLocalData(s.sessionId, payload);
-      } else {
-        window.electronAPI.sendSSHData(s.sessionId, payload);
-      }
-    });
-    showToast(`📡 Comando "${cmd}" emitido a ${targets.length} terminal${targets.length > 1 ? 'es' : ''}.`);
-  };
-
   const handleTerminalUserInput = (sourceSessionId: string, data: string) => {
-    if (!isLiveBroadcast) return;
-    sessions.forEach((s) => {
-      if (s.sessionId !== sourceSessionId && selectedBroadcastSessionIds.includes(s.sessionId)) {
-        if (s.isLocal) {
-          window.electronAPI.sendLocalData(s.sessionId, data);
-        } else {
-          window.electronAPI.sendSSHData(s.sessionId, data);
-        }
+    for (const session of getBroadcastTargets(visibleTiles, excludedBroadcastIds, sourceSessionId, isBroadcasting)) {
+      if (session.isLocal) {
+        window.electronAPI.sendLocalData(session.sessionId, data);
+      } else {
+        window.electronAPI.sendSSHData(session.sessionId, data);
       }
+    }
+  };
+
+  const finishTabDrag = () => {
+    draggedSessionId.current = null;
+    setDropPreview(null);
+  };
+
+  const handleTabDrop = (event: React.DragEvent, target: string) => {
+    const source = draggedSessionId.current;
+    if (!source || source === target) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    const before = event.clientX < rect.left + rect.width / 2;
+    setSessions((previous) => {
+      const byId = new Map(previous.map((session) => [session.sessionId, session]));
+      return moveTerminal([...byId.keys()], source, target, before).map((id) => byId.get(id)!);
     });
+    finishTabDrag();
+  };
+
+  const handleTileDrop = (event: React.DragEvent, target: string) => {
+    const source = draggedSessionId.current;
+    if (!source || source === target) return;
+    event.preventDefault();
+    const edge = getSplitEdge(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY);
+    setMosaic(splitTile(isGridMode && mosaic ? mosaic : target, source, target, edge));
+    setBroadcastEnabled(false);
+    setActiveSessionId(source);
+    finishTabDrag();
   };
 
   const handleExportVault = async () => {
@@ -366,7 +363,7 @@ export default function App() {
       if (isCtrl && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setActiveTab('servers');
-        setActiveSessionId(null);
+        hideTerminals();
         setTimeout(() => searchInputRef.current?.focus(), 50);
         return;
       }
@@ -402,13 +399,6 @@ export default function App() {
         return;
       }
 
-      // Ctrl+B -> Alternar panel de emisión masiva (Broadcast)
-      if (isCtrl && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        handleToggleBroadcast();
-        return;
-      }
-
       // Ctrl+Shift+G -> Alternar vista mosaico / pestaña única
       if (isCtrl && e.shiftKey && e.key.toLowerCase() === 'g') {
         e.preventDefault();
@@ -424,15 +414,27 @@ export default function App() {
       if (e.key === 'Escape') {
         if (serverSearch) {
           setServerSearch('');
-        } else if (activeSessionId) {
-          setActiveSessionId(null);
+        } else if (activeSessionId && !target?.closest('.xterm')) {
+          hideTerminals();
         }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeSessionId, serverSearch, sessions]);
+  }, [activeSessionId, serverSearch, sessions, mosaic]);
+
+  useEffect(() => {
+    const handleBroadcastShortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey ||
+          event.key.toLowerCase() !== 'b' || !canBroadcast) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) setBroadcastEnabled((enabled) => !enabled);
+    };
+    window.addEventListener('keydown', handleBroadcastShortcut, true);
+    return () => window.removeEventListener('keydown', handleBroadcastShortcut, true);
+  }, [canBroadcast]);
 
   // Si la bóveda está bloqueada, renderizar pantalla de bienvenida y desbloqueo
   if (!vault) {
@@ -529,7 +531,7 @@ export default function App() {
                 Terminal RellySSH
               </Heading>
               <Text size="1" color="gray" style={{ fontSize: 10 }}>
-                v1.3.0
+                v{CURRENT_APP_VERSION}
               </Text>
             </Flex>
           </Flex>
@@ -550,7 +552,7 @@ export default function App() {
               style={{ justifyContent: 'flex-start', cursor: 'pointer' }}
               onClick={() => {
                 setActiveTab('servers');
-                setActiveSessionId(null);
+                hideTerminals();
               }}
             >
               <Server size={16} style={{ marginRight: 8 }} />
@@ -563,7 +565,7 @@ export default function App() {
               style={{ justifyContent: 'flex-start', cursor: 'pointer' }}
               onClick={() => {
                 setActiveTab('keys');
-                setActiveSessionId(null);
+                hideTerminals();
               }}
             >
               <KeyRound size={16} style={{ marginRight: 8 }} />
@@ -576,7 +578,7 @@ export default function App() {
               style={{ justifyContent: 'flex-start', cursor: 'pointer' }}
               onClick={() => {
                 setActiveTab('github');
-                setActiveSessionId(null);
+                hideTerminals();
               }}
             >
               <GitHubLogoIcon width={16} height={16} style={{ marginRight: 8 }} />
@@ -589,7 +591,7 @@ export default function App() {
               style={{ justifyContent: 'flex-start', cursor: 'pointer' }}
               onClick={() => {
                 setActiveTab('updates');
-                setActiveSessionId(null);
+                hideTerminals();
               }}
             >
               <RefreshCw size={16} style={{ marginRight: 8 }} />
@@ -634,7 +636,7 @@ export default function App() {
                     background: activeSessionId === s.sessionId ? 'var(--iris-4)' : 'transparent',
                     borderColor: activeSessionId === s.sessionId ? 'var(--iris-7)' : 'var(--gray-4)'
                   }}
-                  onClick={() => setActiveSessionId(s.sessionId)}
+                  onClick={() => activateSession(s.sessionId)}
                 >
                   <Flex justify="between" align="center">
                     <Flex align="center" gap="2" style={{ minWidth: 0, overflow: 'hidden' }}>
@@ -694,7 +696,7 @@ export default function App() {
                 style={{ flex: 1 }}
                 onClick={() => {
                   setActiveTab('github');
-                  setActiveSessionId(null);
+                  hideTerminals();
                 }}
               >
                 <GitHubLogoIcon width={13} height={13} style={{ marginRight: 4 }} /> GitHub
@@ -760,7 +762,7 @@ export default function App() {
                 color="cyan"
                 onClick={() => {
                   setActiveTab('updates');
-                  setActiveSessionId(null);
+                  hideTerminals();
                 }}
                 style={{ cursor: 'pointer' }}
               >
@@ -797,7 +799,7 @@ export default function App() {
             size="1"
             variant={!activeSessionId ? 'solid' : 'ghost'}
             color={!activeSessionId ? 'iris' : 'gray'}
-            onClick={() => setActiveSessionId(null)}
+            onClick={hideTerminals}
             style={{ borderRadius: '6px 6px 0 0', cursor: 'pointer' }}
           >
             <LayoutGrid size={13} style={{ marginRight: 4 }} /> Panel de Servidores
@@ -808,12 +810,32 @@ export default function App() {
             return (
               <Flex
                 key={s.sessionId}
+                draggable
+                onDragStart={(event) => {
+                  draggedSessionId.current = s.sessionId;
+                  event.dataTransfer.setData('application/x-rellyssh-tab', s.sessionId);
+                  event.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={finishTabDrag}
+                onDragOver={(event) => {
+                  if (!draggedSessionId.current || draggedSessionId.current === s.sessionId) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  setDropPreview({ target: s.sessionId, edge: 'tab' });
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropPreview(null);
+                }}
+                onDrop={(event) => handleTabDrop(event, s.sessionId)}
+                title="Arrastrá la pestaña sobre una terminal para dividir la vista"
                 align="center"
                 gap="2"
                 px="3"
                 py="1"
                 style={{
-                  cursor: 'pointer',
+                  cursor: 'grab',
+                  outline: dropPreview?.target === s.sessionId && dropPreview.edge === 'tab'
+                    ? '1px solid var(--iris-9)' : undefined,
                   borderRadius: '6px 6px 0 0',
                   background: isActive ? '#0d1117' : 'var(--gray-4)',
                   borderBottom: isActive ? '2px solid var(--iris-9)' : '2px solid transparent',
@@ -821,7 +843,7 @@ export default function App() {
                   transition: 'all 0.15s ease',
                   maxWidth: 220
                 }}
-                onClick={() => setActiveSessionId(s.sessionId)}
+                onClick={() => activateSession(s.sessionId)}
               >
                 {s.isLocal ? (
                   <Terminal size={14} color="var(--blue-9)" />
@@ -872,128 +894,123 @@ export default function App() {
           {sessions.length >= 2 && (
             <Button
               size="1"
-              variant={layoutMode === 'grid' ? 'solid' : 'ghost'}
-              color={layoutMode === 'grid' ? 'iris' : 'gray'}
+              variant={isGridMode ? 'solid' : 'ghost'}
+              color={isGridMode ? 'iris' : 'gray'}
               onClick={handleToggleLayoutMode}
               title="Alternar entre vista en mosaico y pestaña individual (Ctrl+Shift+G)"
               style={{ borderRadius: '6px 6px 0 0', cursor: 'pointer', gap: 4 }}
             >
-              {layoutMode === 'grid' ? <LayoutGrid size={13} /> : <Columns size={13} />}
-              <span>{layoutMode === 'grid' ? 'Mosaico' : 'Dividir'}</span>
+              {isGridMode ? <LayoutGrid size={13} /> : <Columns size={13} />}
+              <span>{isGridMode ? 'Mosaico' : 'Dividir'}</span>
             </Button>
           )}
 
-          {/* Botón de Broadcast / Emisión Masiva (estilo Termius) */}
-          {sessions.length > 0 && (
+          {sessions.length >= 2 && (
             <Button
               size="1"
-              variant={isBroadcastOpen ? 'solid' : 'soft'}
-              color={isLiveBroadcast ? 'amber' : isBroadcastOpen ? 'iris' : 'gray'}
+              variant={isBroadcasting ? 'solid' : 'soft'}
+              color={isBroadcasting ? 'amber' : 'gray'}
+              disabled={!canBroadcast}
+              aria-pressed={isBroadcasting}
               onClick={handleToggleBroadcast}
-              title="Emisión de comandos a múltiples terminales (Ctrl+B)"
-              style={{ marginLeft: 'auto', cursor: 'pointer', gap: 6 }}
+              title={canBroadcast ? 'Replicar escritura entre terminales visibles (Ctrl+B)' : 'Requiere dos terminales incluidas en el mosaico'}
+              style={{ marginLeft: 'auto', gap: 6 }}
             >
               <Radio size={13} />
-              <span>Broadcast ({selectedBroadcastSessionIds.length}/{sessions.length})</span>
-              {isLiveBroadcast && (
-                <Badge size="1" color="red" variant="solid">
-                  EN VIVO
-                </Badge>
-              )}
+              Broadcast{isBroadcasting ? ` · ${eligibleTiles.length} en vivo` : ''}
             </Button>
           )}
         </Flex>
 
-        {/* Panel de Emisión Masiva (Broadcast & Snippets) */}
-        {isBroadcastOpen && sessions.length > 0 && (
-          <BroadcastBar
-            sessions={sessions}
-            activeSessionId={activeSessionId}
-            selectedSessionIds={selectedBroadcastSessionIds}
-            isLiveBroadcast={isLiveBroadcast}
-            layoutMode={layoutMode}
-            gridFilterMode={gridFilterMode}
-            onToggleSession={handleToggleBroadcastSession}
-            onSelectAll={handleSelectAllBroadcastSessions}
-            onDeselectAll={handleDeselectAllBroadcastSessions}
-            onToggleLiveBroadcast={handleToggleLiveBroadcast}
-            onToggleLayoutMode={handleToggleLayoutMode}
-            onToggleGridFilterMode={() => setGridFilterMode((prev) => (prev === 'all' ? 'broadcastOnly' : 'all'))}
-            onSendCommand={handleSendBroadcastCommand}
-            onClose={() => setIsBroadcastOpen(false)}
-          />
-        )}
+        <Box
+          ref={terminalAreaRef}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: '100%',
+            position: 'relative',
+            overflow: 'hidden',
+            background: isGridMode ? '#0a0d12' : '#0d1117',
+            display: activeSessionId ? 'flex' : 'none'
+          }}
+        >
+          {sessions.map((session) => {
+            const { sessionId, server, isLocal } = session;
+            const bounds = isGridMode ? tileBounds.get(sessionId) : undefined;
+            const isVisible = isGridMode ? !!bounds : activeSessionId === sessionId;
+            const edge = dropPreview?.target === sessionId ? dropPreview.edge : undefined;
+            const isIncluded = !excludedBroadcastIds.includes(sessionId);
 
-        {/* Área de Terminales Persistentes (Mantiene conexiones vivas en DOM sin destruirlas) */}
-        {(() => {
-          const visibleSessionsInGrid = sessions.filter((s) =>
-            gridFilterMode === 'broadcastOnly' ? selectedBroadcastSessionIds.includes(s.sessionId) : true
-          );
-          const gridCount = visibleSessionsInGrid.length > 0 ? visibleSessionsInGrid.length : sessions.length;
-
-          return (
-            <Box
-              style={{
-                flex: 1,
-                minHeight: 0,
-                width: '100%',
-                background: layoutMode === 'grid' ? '#0a0d12' : '#0d1117',
-                display: activeSessionId ? (layoutMode === 'grid' ? 'grid' : 'flex') : 'none',
-                ...(layoutMode === 'grid'
-                  ? {
-                      ...getTerminalGridLayout(gridCount),
-                      gap: '8px',
-                      padding: '8px',
-                      boxSizing: 'border-box'
-                    }
-                  : {})
-              }}
-            >
-              {sessions.map((s) => {
-                const sKey = s.server?.keyId ? vault.keys.find((k) => k.id === s.server?.keyId) : undefined;
-                const isVisibleInGrid = gridFilterMode === 'broadcastOnly'
-                  ? selectedBroadcastSessionIds.includes(s.sessionId)
-                  : true;
-                const isVisible = layoutMode === 'grid' ? isVisibleInGrid : activeSessionId === s.sessionId;
-                const isActive = activeSessionId === s.sessionId;
-
-                return (
+            return (
+              <Box
+                key={sessionId}
+                data-active-terminal={activeSessionId === sessionId ? true : undefined}
+                onDragOver={(event) => {
+                  if (!draggedSessionId.current || draggedSessionId.current === sessionId) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  const nextEdge = getSplitEdge(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY);
+                  setDropPreview((previous) => previous?.target === sessionId && previous.edge === nextEdge
+                    ? previous : { target: sessionId, edge: nextEdge });
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropPreview(null);
+                }}
+                onDrop={(event) => handleTileDrop(event, sessionId)}
+                style={{
+                  display: isVisible ? 'flex' : 'none',
+                  minHeight: 0,
+                  minWidth: 0,
+                  ...(bounds ? {
+                    position: 'absolute',
+                    left: `calc(${bounds.x}% + 4px)`,
+                    top: `calc(${bounds.y}% + 4px)`,
+                    width: `calc(${bounds.width}% - 8px)`,
+                    height: `calc(${bounds.height}% - 8px)`
+                  } : { position: 'relative', flex: 1 })
+                }}
+              >
+                <TerminalTab
+                  sessionId={sessionId}
+                  server={server}
+                  sshKey={server?.keyId ? vault.keys.find((key) => key.id === server.keyId) : undefined}
+                  isLocal={isLocal}
+                  isActive={activeSessionId === sessionId}
+                  isGridMode={isGridMode}
+                  isBroadcastTarget={isIncluded}
+                  isLiveBroadcast={isBroadcasting && isIncluded}
+                  onToggleBroadcast={isGridMode && isVisible ? () => handleToggleBroadcastSession(sessionId) : undefined}
+                  onMaximize={() => {
+                    setBroadcastEnabled(false);
+                    setMosaic(null);
+                    setActiveSessionId(sessionId);
+                  }}
+                  onFocus={() => activateSession(sessionId)}
+                  onClose={() => handleCloseSession(sessionId)}
+                  onUserInput={(data) => handleTerminalUserInput(sessionId, data)}
+                />
+                {edge && edge !== 'tab' && (
                   <Box
-                    key={s.sessionId}
+                    aria-hidden
                     style={{
-                      display: isVisible ? 'flex' : 'none',
-                      height: '100%',
-                      width: '100%',
-                      minWidth: 0,
-                      minHeight: 0,
-                      flex: layoutMode === 'single' ? 1 : undefined
+                      position: 'absolute',
+                      inset: 0,
+                      pointerEvents: 'none',
+                      background: 'var(--iris-a5)',
+                      border: '2px solid var(--iris-9)',
+                      clipPath: {
+                        left: 'inset(0 50% 0 0)',
+                        right: 'inset(0 0 0 50%)',
+                        top: 'inset(0 0 50% 0)',
+                        bottom: 'inset(50% 0 0 0)'
+                      }[edge]
                     }}
-                  >
-                    <TerminalTab
-                      sessionId={s.sessionId}
-                      server={s.server}
-                      sshKey={sKey}
-                      isLocal={s.isLocal}
-                      isActive={isActive}
-                      isGridMode={layoutMode === 'grid'}
-                      isBroadcastTarget={selectedBroadcastSessionIds.includes(s.sessionId)}
-                      isLiveBroadcast={isLiveBroadcast}
-                      onToggleBroadcast={() => handleToggleBroadcastSession(s.sessionId)}
-                      onMaximize={() => {
-                        setActiveSessionId(s.sessionId);
-                        setLayoutMode('single');
-                        showToast(`Maximizada terminal "${s.name}".`);
-                      }}
-                      onFocus={() => setActiveSessionId(s.sessionId)}
-                      onClose={() => handleCloseSession(s.sessionId)}
-                      onUserInput={(data) => handleTerminalUserInput(s.sessionId, data)}
-                    />
-                  </Box>
-                );
-              })}
-            </Box>
-          );
-        })()}
+                  />
+                )}
+              </Box>
+            );
+          })}
+        </Box>
 
         {/* VISTA DE SERVIDORES */}
         {!activeSessionId && activeTab === 'servers' && (
