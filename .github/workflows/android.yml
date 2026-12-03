@@ -3,12 +3,11 @@ name: Android Build
 on:
   push:
     branches: [ main ]
-    tags:
-      - 'v*'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android:
@@ -58,11 +57,4 @@ jobs:
         with:
           name: RellySSH-Android-APK
           path: build-apk/RellySSH-debug.apk
-
-      - name: Attach APK to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build-apk/RellySSH-debug.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          if-no-files-found: error

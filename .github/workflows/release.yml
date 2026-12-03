@@ -5,14 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: 'Tag version (e.g. v1.0.0)'
-        required: true
-        default: 'v1.0.0'
+
+concurrency: release-${{ github.ref }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-release:
@@ -22,13 +19,18 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux
-            artifact_pattern: dist-release/*.AppImage dist-release/*.deb dist-release/*.rpm
+            artifact_paths: |
+              dist-release/*.AppImage
+              dist-release/*.deb
+              dist-release/*.rpm
           - os: windows-latest
             name: windows
-            artifact_pattern: dist-release/*.exe
+            artifact_paths: dist-release/*.exe
           - os: macos-latest
             name: macos
-            artifact_pattern: dist-release/*.dmg dist-release/*.zip
+            artifact_paths: |
+              dist-release/*.dmg
+              dist-release/*.zip
 
     runs-on: ${{ matrix.os }}
 
@@ -58,40 +60,24 @@ jobs:
         run: npm run build
 
       - name: Package native bundles with electron-builder
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          npx electron-builder --publish never
-
-      - name: Compute SHA256 checksums (Linux/macOS)
-        if: runner.os != 'Windows'
-        run: |
-          cd dist-release
-          sha256sum *.{AppImage,deb,rpm,dmg,zip} > SHA256SUMS.txt 2>/dev/null || true
-
-      - name: Compute SHA256 checksums (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          cd dist-release
-          Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } | Out-File -Encoding utf8 SHA256SUMS-win.txt
+        run: npx electron-builder --publish never
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rellyssh-${{ matrix.name }}
-          path: |
-            dist-release/*.AppImage
-            dist-release/*.deb
-            dist-release/*.rpm
-            dist-release/*.exe
-            dist-release/*.dmg
-            dist-release/*.zip
-            dist-release/SHA256SUMS*.txt
+          path: ${{ matrix.artifact_paths }}
+          if-no-files-found: error
+
+  build-android:
+    uses: ./.github/workflows/android.yml
 
   publish-release:
-    needs: build-and-release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build-and-release, build-android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -101,19 +87,46 @@ jobs:
         with:
           path: release-assets
 
-      - name: Organize release files
+      - name: Verify packages and compute SHA-256 checksums
+        shell: bash
         run: |
+          shopt -s nullglob
+          require_packages() {
+            local expected="$1" pattern="$2"
+            shift 2
+            if (( $# != expected )); then
+              echo "Expected $expected packages matching $pattern, found $#" >&2
+              exit 1
+            fi
+          }
+
+          require_packages 1 'Linux AppImage' release-assets/rellyssh-linux/*.AppImage
+          require_packages 1 'Linux DEB' release-assets/rellyssh-linux/*.deb
+          require_packages 1 'Linux RPM' release-assets/rellyssh-linux/*.rpm
+          require_packages 2 'Windows EXE' release-assets/rellyssh-windows/*.exe
+          require_packages 2 'macOS DMG' release-assets/rellyssh-macos/*.dmg
+          require_packages 2 'macOS ZIP' release-assets/rellyssh-macos/*.zip
+          require_packages 1 'Android APK' release-assets/RellySSH-Android-APK/*.apk
+
           mkdir -p final-release
-          find release-assets -type f -exec mv {} final-release/ \;
-          ls -la final-release
+          for file in release-assets/*/*; do
+            name="${file##*/}"
+            name="${name// /.}"
+            if [[ ! -s "$file" || ! "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ || -e "final-release/$name" ]]; then
+              echo "Empty package, invalid name, or duplicate: $file" >&2
+              exit 1
+            fi
+            mv -- "$file" "final-release/$name"
+          done
+
+          cd final-release
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: final-release/*
-          generate_release_notes: true
-          draft: false
-          prerelease: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --notes-from-tag \
+            --title "Terminal RellySSH $RELEASE_TAG" final-release/*
