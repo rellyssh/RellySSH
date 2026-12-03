@@ -38,7 +38,7 @@ export interface UpdateCheckResult {
 }
 
 export const DEFAULT_UPDATE_REPO = 'rellyssh/RellySSH';
-export const CURRENT_APP_VERSION = '1.3.2';
+export const CURRENT_APP_VERSION = '1.3.3';
 
 /**
  * Strips 'v' or 'V' and trims whitespace from a version string.
