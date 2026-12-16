@@ -57,3 +57,51 @@ export interface TerminalResizeOptions {
   cols: number;
   rows: number;
 }
+
+export interface SSHSessionSummary {
+  sessionId: string;
+  serverId: string;
+  serverName: string;
+  host: string;
+  port: number;
+  username: string;
+  connected: boolean;
+}
+
+export interface SSHExecResult {
+  sessionId: string;
+  serverId: string;
+  serverName: string;
+  host: string;
+  success: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface MCPAuditEvent {
+  id: string;
+  timestamp: string;
+  tool: string;
+  target: string;
+  status: 'ok' | 'error' | 'blocked';
+  detail?: string;
+}
+
+export interface MCPConfig {
+  enabled: boolean;
+  readOnly: boolean;
+  allowedServerIds: string[];
+}
+
+export interface MCPStatus extends MCPConfig {
+  socketPath: string;
+  connectionFilePath: string;
+  bridgeScriptPath: string;
+  nodeExecutablePath: string;
+  vaultUnlocked: boolean;
+  activeSessionsCount: number;
+  recentEvents: MCPAuditEvent[];
+}

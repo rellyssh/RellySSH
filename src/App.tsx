@@ -38,16 +38,18 @@ import {
   RefreshCw,
   LayoutGrid,
   Radio,
-  Columns
+  Columns,
+  Bot
 } from 'lucide-react';
 import { GitHubLogoIcon } from '@radix-ui/react-icons';
-import type { VaultData, SSHServer, SSHKey } from './types';
+import type { VaultData, SSHServer, SSHKey, MCPConfig, MCPStatus } from './types';
 import { UnlockScreen } from './components/UnlockScreen';
 import { ServerModal } from './components/ServerModal';
 import { KeyModal } from './components/KeyModal';
 import { TerminalTab } from './components/TerminalTab';
 import { GitHubSyncPanel } from './components/GitHubSyncPanel';
 import { UpdatePanel } from './components/UpdatePanel';
+import { MCPPanel } from './components/MCPPanel';
 import { getGitHubConfig, saveGitHubConfig, pushVaultToGitHub } from './services/githubSync';
 import { checkForUpdates, CURRENT_APP_VERSION, type UpdateCheckResult } from './services/updateChecker';
 import {
@@ -66,7 +68,8 @@ interface OpenSession {
 export default function App() {
   const [vault, setVault] = useState<VaultData | null>(null);
   const [currentPath, setCurrentPath] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<'servers' | 'keys' | 'github' | 'updates'>('servers');
+  const [activeTab, setActiveTab] = useState<'servers' | 'keys' | 'github' | 'updates' | 'mcp'>('servers');
+  const [mcpStatus, setMcpStatus] = useState<MCPStatus | null>(null);
   const [showMigrationBanner, setShowMigrationBanner] = useState<boolean>(false);
   const [serverSearch, setServerSearch] = useState<string>('');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
@@ -146,7 +149,27 @@ export default function App() {
     setExcludedBroadcastIds([]);
     setMosaic(null);
     hideTerminals();
+    void window.electronAPI.lockVault?.();
     showToast('Bóveda bloqueada con éxito.');
+  };
+
+  useEffect(() => {
+    let active = true;
+    void window.electronAPI.getMCPStatus?.().then((st) => {
+      if (active && st) setMcpStatus(st);
+    });
+    const unsubscribe = window.electronAPI.onMCPStatus?.((st) => {
+      if (active) setMcpStatus(st);
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  const handleUpdateMCPConfig = async (patch: Partial<MCPConfig>) => {
+    const next = await window.electronAPI.updateMCPConfig?.(patch);
+    if (next) setMcpStatus(next);
   };
 
   const persistVault = async (updated: VaultData) => {
@@ -604,6 +627,24 @@ export default function App() {
             </Button>
 
             <Button
+              variant={activeTab === 'mcp' && !activeSessionId ? 'solid' : 'ghost'}
+              color={mcpStatus?.enabled ? 'green' : 'iris'}
+              style={{ justifyContent: 'flex-start', cursor: 'pointer' }}
+              onClick={() => {
+                setActiveTab('mcp');
+                hideTerminals();
+              }}
+            >
+              <Bot size={16} style={{ marginRight: 8 }} />
+              MCP IA
+              {mcpStatus?.enabled && (
+                <Badge size="1" color="green" style={{ marginLeft: 'auto' }}>
+                  Activo
+                </Badge>
+              )}
+            </Button>
+
+            <Button
               variant="soft"
               color="blue"
               style={{ justifyContent: 'flex-start', cursor: 'pointer', marginTop: 4 }}
@@ -919,6 +960,21 @@ export default function App() {
               <Radio size={13} />
               Broadcast{isBroadcasting ? ` · ${eligibleTiles.length} en vivo` : ''}
             </Button>
+          )}
+
+          {mcpStatus?.enabled && (
+            <Badge
+              size="1"
+              color={mcpStatus.readOnly ? 'blue' : 'green'}
+              variant="soft"
+              style={{ marginLeft: sessions.length >= 2 ? 4 : 'auto', cursor: 'pointer' }}
+              onClick={() => {
+                setActiveTab('mcp');
+                hideTerminals();
+              }}
+            >
+              <Bot size={12} /> MCP IA {mcpStatus.readOnly ? '(Lectura)' : '(Activo)'}
+            </Badge>
           )}
         </Flex>
 
@@ -1343,6 +1399,15 @@ export default function App() {
             onBackToServers={() => setActiveTab('servers')}
             initialResult={updateInfo}
             onCheckCompleted={(res) => setUpdateInfo(res)}
+          />
+        )}
+
+        {/* VISTA DE SERVIDOR MCP PARA IA (INTEGRADA, SIN MODALES) */}
+        {!activeSessionId && activeTab === 'mcp' && (
+          <MCPPanel
+            status={mcpStatus}
+            servers={vault.servers}
+            onUpdateConfig={handleUpdateMCPConfig}
           />
         )}
       </Flex>

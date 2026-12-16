@@ -1,12 +1,23 @@
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2';
 import type { BrowserWindow } from 'electron';
-import type { SSHServer, SSHKey, SSHConnectResult, SSHHostKeyCheck } from '../src/types';
+import type { SSHServer, SSHKey, SSHConnectResult, SSHHostKeyCheck, SSHSessionSummary, SSHExecResult } from '../src/types';
 import { sshHostFingerprint, sshHostKeyType, type SSHHostTrust } from './sshHostTrust';
 import { checkOpenSSHHostKey } from './openSSHHostTrust';
 
+const MAX_OUTPUT_BUFFER_CHARS = 65536;
+
 interface ActiveSession {
   client: Client;
+  server: SSHServer;
   stream?: ClientChannel;
+  outputBuffer: string;
+}
+
+function appendOutputBuffer(session: ActiveSession, chunk: string) {
+  const next = session.outputBuffer + chunk;
+  session.outputBuffer = next.length > MAX_OUTPUT_BUFFER_CHARS
+    ? next.slice(next.length - MAX_OUTPUT_BUFFER_CHARS)
+    : next;
 }
 
 interface PendingHostKey {
@@ -32,7 +43,7 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
       return new Promise((resolve) => {
         const conn = new Client();
         const previous = sessions.get(sessionId);
-        const session: ActiveSession = { client: conn };
+        const session: ActiveSession = { client: conn, server, outputBuffer: '' };
         sessions.set(sessionId, session);
         previous?.client.end();
         const isCurrent = () => sessions.get(sessionId) === session;
@@ -57,14 +68,22 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
               session.stream = stream;
 
               stream.on('data', (data: Buffer) => {
-                if (isCurrent() && !win.isDestroyed()) {
-                  win.webContents.send(`ssh:data:${sessionId}`, data.toString('utf-8'));
+                if (isCurrent()) {
+                  const text = data.toString('utf-8');
+                  appendOutputBuffer(session, text);
+                  if (!win.isDestroyed()) {
+                    win.webContents.send(`ssh:data:${sessionId}`, text);
+                  }
                 }
               });
 
               stream.stderr.on('data', (data: Buffer) => {
-                if (isCurrent() && !win.isDestroyed()) {
-                  win.webContents.send(`ssh:data:${sessionId}`, data.toString('utf-8'));
+                if (isCurrent()) {
+                  const text = data.toString('utf-8');
+                  appendOutputBuffer(session, text);
+                  if (!win.isDestroyed()) {
+                    win.webContents.send(`ssh:data:${sessionId}`, text);
+                  }
                 }
               });
 
@@ -196,6 +215,117 @@ export function setupSSHHandlers(win: BrowserWindow, trust: SSHHostTrust, checkK
         } catch (_) {}
         sessions.delete(sessionId);
       }
+    },
+
+    listSessions(): SSHSessionSummary[] {
+      const list: SSHSessionSummary[] = [];
+      for (const [sessionId, session] of sessions.entries()) {
+        list.push({
+          sessionId,
+          serverId: session.server.id,
+          serverName: session.server.name,
+          host: session.server.host,
+          port: session.server.port || 22,
+          username: session.server.username,
+          connected: Boolean(session.stream)
+        });
+      }
+      return list;
+    },
+
+    getSessionOutput(sessionId: string, maxChars = 8000): { found: boolean; output: string } {
+      const session = sessions.get(sessionId);
+      if (!session) return { found: false, output: '' };
+      const limit = Math.max(256, Math.min(maxChars, MAX_OUTPUT_BUFFER_CHARS));
+      const buf = session.outputBuffer;
+      return {
+        found: true,
+        output: buf.length > limit ? buf.slice(buf.length - limit) : buf
+      };
+    },
+
+    async exec(sessionId: string, command: string, timeoutMs = 30000): Promise<SSHExecResult> {
+      const startedAt = Date.now();
+      const session = sessions.get(sessionId);
+      if (!session || !session.stream) {
+        return {
+          sessionId,
+          serverId: session?.server.id || '',
+          serverName: session?.server.name || '',
+          host: session?.server.host || '',
+          success: false,
+          exitCode: null,
+          stdout: '',
+          stderr: '',
+          durationMs: Date.now() - startedAt,
+          error: 'La sesión SSH no está conectada.'
+        };
+      }
+
+      const safeTimeout = Math.max(1000, Math.min(timeoutMs, 120000));
+      return new Promise((resolve) => {
+        let settled = false;
+        let stdout = '';
+        let stderr = '';
+        let exitCode: number | null = null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const finish = (partial: Partial<SSHExecResult>) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolve({
+            sessionId,
+            serverId: session.server.id,
+            serverName: session.server.name,
+            host: session.server.host,
+            success: false,
+            exitCode,
+            stdout,
+            stderr,
+            durationMs: Date.now() - startedAt,
+            ...partial
+          });
+        };
+
+        session.client.exec(command, (err, execStream) => {
+          if (err) {
+            return finish({ error: err.message });
+          }
+
+          timer = setTimeout(() => {
+            try { execStream.close(); } catch (_) {}
+            finish({ error: `Tiempo de espera agotado (${safeTimeout} ms).` });
+          }, safeTimeout);
+
+          execStream.on('data', (chunk: Buffer) => {
+            if (stdout.length < MAX_OUTPUT_BUFFER_CHARS) {
+              stdout += chunk.toString('utf-8');
+            }
+          });
+
+          execStream.stderr.on('data', (chunk: Buffer) => {
+            if (stderr.length < MAX_OUTPUT_BUFFER_CHARS) {
+              stderr += chunk.toString('utf-8');
+            }
+          });
+
+          execStream.on('exit', (code: number | null) => {
+            exitCode = typeof code === 'number' ? code : null;
+          });
+
+          execStream.on('close', (code: number | null) => {
+            if (exitCode === null && typeof code === 'number') {
+              exitCode = code;
+            }
+            finish({ success: exitCode === 0 || exitCode === null });
+          });
+
+          execStream.on('error', (streamErr: Error) => {
+            finish({ error: streamErr.message });
+          });
+        });
+      });
     }
   };
 }

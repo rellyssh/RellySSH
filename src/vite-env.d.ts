@@ -2,12 +2,13 @@
 
 declare module '*.css';
 
-import type { SSHServer, SSHKey, VaultData, SSHConnectResult } from './types';
+import type { SSHServer, SSHKey, VaultData, SSHConnectResult, MCPConfig, MCPStatus } from './types';
 
 export interface IElectronAPI {
   getDefaultVaultPath: () => Promise<string>;
   checkVaultExists: (path?: string) => Promise<boolean>;
   unlockVault: (password: string, filePath?: string) => Promise<{ success: boolean; data?: VaultData; error?: string; filePath?: string; isLegacyV1?: boolean }>;
+  lockVault?: () => Promise<{ success: boolean }>;
   initVault: (password: string, filePath?: string, profile?: 'standard' | 'strong' | 'maximum') => Promise<{ success: boolean; data?: VaultData; error?: string; filePath?: string }>;
   saveVault: (data: VaultData, filePath?: string, password?: string, profile?: 'standard' | 'strong' | 'maximum') => Promise<{ success: boolean; error?: string }>;
   getRawVault: (filePath?: string) => Promise<string | null>;
@@ -42,6 +43,11 @@ export interface IElectronAPI {
   verifyFileHash?: (filePath: string, expectedHash?: string) => Promise<{ success: boolean; actualHash?: string; matches?: boolean; filePath?: string; fileName?: string; error?: string }>;
   selectFileAndVerify?: (expectedHash?: string) => Promise<{ success: boolean; actualHash?: string; matches?: boolean; filePath?: string; fileName?: string; canceled?: boolean; error?: string }>;
   downloadAndVerifyAsset?: (url: string, fileName: string, expectedHash?: string) => Promise<{ success: boolean; filePath?: string; fileName?: string; actualHash?: string; matches?: boolean; size?: number; error?: string }>;
+
+  // MCP Server APIs
+  getMCPStatus?: () => Promise<MCPStatus>;
+  updateMCPConfig?: (config: Partial<MCPConfig>) => Promise<MCPStatus>;
+  onMCPStatus?: (callback: (status: MCPStatus) => void) => () => void;
 }
 
 declare global {

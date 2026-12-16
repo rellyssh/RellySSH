@@ -6,7 +6,8 @@ import { setupSSHHandlers } from './ssh';
 import { createSSHHostTrust } from './sshHostTrust';
 import { downloadVerifiedAsset } from './updateDownload';
 import { setupLocalTerminalHandlers } from './localTerminal';
-import type { VaultData } from '../src/types';
+import { createMCPBridgeServer } from './mcpBridgeServer';
+import type { VaultData, MCPConfig } from '../src/types';
 
 const distPath = path.join(__dirname, '../dist');
 process.env.DIST = distPath;
@@ -15,6 +16,8 @@ process.env.VITE_PUBLIC = app.isPackaged ? distPath : path.join(distPath, '../pu
 let win: BrowserWindow | null;
 let currentVaultPath: string | null = null;
 let cachedMasterPassword: string | null = null;
+let unlockedVaultData: VaultData | null = null;
+let mcpBridge: ReturnType<typeof createMCPBridgeServer> | null = null;
 
 const defaultVaultFile = path.join(app.getPath('userData'), 'relly_servers.vault');
 const sshHostTrust = createSSHHostTrust(path.join(app.getPath('userData'), 'ssh-host-trust.json'));
@@ -38,6 +41,23 @@ function createWindow() {
 
   const ssh = setupSSHHandlers(win, sshHostTrust);
   const localTerm = setupLocalTerminalHandlers(win);
+  mcpBridge = createMCPBridgeServer({
+    userDataDir: app.getPath('userData'),
+    bridgeScriptPath: path.join(__dirname, 'mcpStdio.js'),
+    nodeExecutablePath: process.execPath.endsWith('node') ? process.execPath : 'node',
+    ssh,
+    getVault: () => unlockedVaultData,
+    onStatusChange: (status) => {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('mcp:status', status);
+      }
+    }
+  });
+
+  ipcMain.handle('mcp:getStatus', () => mcpBridge?.getStatus());
+  ipcMain.handle('mcp:updateConfig', async (_, patch: Partial<MCPConfig>) => {
+    return mcpBridge?.updateConfig(patch || {});
+  });
 
   // Local Terminal Handlers
   ipcMain.handle('local:spawn', async (_, { sessionId, cols, rows, cwd }) => {
@@ -102,6 +122,7 @@ function createWindow() {
       const { data, isLegacyV1 } = await decryptAnyVault<VaultData>(payload, pwd);
       currentVaultPath = p;
       cachedMasterPassword = pwd;
+      unlockedVaultData = data;
       return { success: true, data, filePath: p, isLegacyV1 };
     } catch (err: any) {
       return { success: false, error: 'Contraseña incorrecta o archivo de bóveda corrupto.' };
@@ -122,6 +143,7 @@ function createWindow() {
       await writeVaultToFile(p, encrypted);
       currentVaultPath = p;
       cachedMasterPassword = password;
+      unlockedVaultData = initialData;
       return { success: true, data: initialData, filePath: p };
     } catch (err: any) {
       return { success: false, error: err.message };
@@ -139,10 +161,18 @@ function createWindow() {
       data.updatedAt = new Date().toISOString();
       const encrypted = await encryptVaultV2(data, pwd, profile || 'strong');
       await writeVaultToFile(p, encrypted);
+      unlockedVaultData = data;
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
     }
+  });
+
+  ipcMain.handle('vault:lock', async () => {
+    unlockedVaultData = null;
+    cachedMasterPassword = null;
+    await mcpBridge?.updateConfig({ enabled: false });
+    return { success: true };
   });
 
   ipcMain.handle('vault:getRaw', async (_, filePath?: string) => {
@@ -316,6 +346,12 @@ function createWindow() {
     win.loadFile(path.join(distPath, 'index.html'));
   }
 }
+
+app.on('before-quit', () => {
+  unlockedVaultData = null;
+  cachedMasterPassword = null;
+  void mcpBridge?.stop();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

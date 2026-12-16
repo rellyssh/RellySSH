@@ -30,6 +30,17 @@ export default defineConfig({
             outDir: 'dist-electron'
           }
         }
+      },
+      {
+        entry: 'electron/mcpStdio.ts',
+        vite: {
+          build: {
+            outDir: 'dist-electron',
+            rollupOptions: {
+              external: [/^@modelcontextprotocol\/sdk/, 'zod']
+            }
+          }
+        }
       }
     ]),
     renderer()

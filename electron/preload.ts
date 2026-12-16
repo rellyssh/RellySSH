@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { SSHServer, SSHKey, VaultData } from '../src/types';
+import type { SSHServer, SSHKey, VaultData, MCPConfig, MCPStatus } from '../src/types';
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Vault APIs
@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkVaultExists: (path?: string) => ipcRenderer.invoke('vault:checkExists', path),
   unlockVault: (password: string, filePath?: string) =>
     ipcRenderer.invoke('vault:unlock', { password, filePath }),
+  lockVault: () => ipcRenderer.invoke('vault:lock'),
   initVault: (password: string, filePath?: string, profile?: string) =>
     ipcRenderer.invoke('vault:init', { password, filePath, profile }),
   saveVault: (data: VaultData, filePath?: string, password?: string, profile?: string) =>
@@ -92,5 +93,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFileAndVerify: (expectedHash?: string) =>
     ipcRenderer.invoke('updater:selectFileAndVerify', { expectedHash }),
   downloadAndVerifyAsset: (url: string, fileName: string, expectedHash?: string) =>
-    ipcRenderer.invoke('updater:downloadAndVerify', { url, fileName, expectedHash })
+    ipcRenderer.invoke('updater:downloadAndVerify', { url, fileName, expectedHash }),
+
+  // MCP Server APIs
+  getMCPStatus: () => ipcRenderer.invoke('mcp:getStatus'),
+  updateMCPConfig: (config: Partial<MCPConfig>) => ipcRenderer.invoke('mcp:updateConfig', config),
+  onMCPStatus: (callback: (status: MCPStatus) => void) => {
+    const channel = 'mcp:status';
+    const listener = (_: any, status: MCPStatus) => callback(status);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  }
 });
